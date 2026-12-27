@@ -118,6 +118,10 @@ Deux mécanismes complémentaires :
 - l'**unicité de `(source_file, source_line)`**, qui garantit qu'une ligne déjà
   connue ne peut pas être insérée deux fois, même si le repère est faux.
 
+Une ligne d'archive illisible est signalée (fichier, numéro, raison), comptée,
+puis dépassée : elle ne bloque pas celles qui suivent et n'est jamais modifiée.
+Voir [ADR-018](/decisions/#adr-018--limporteur-saute-une-ligne-illisible-et-continue).
+
 `--rejouer` efface les repères et relit toute l'archive : l'opération est sans
 effet de bord, et c'est ce qui rend la base jetable.
 
@@ -271,13 +275,19 @@ Conséquence assumée pendant le POC : pas de mesures quand le poste est éteint
 
 ## Questions ouvertes
 
-- L'importeur doit-il tourner en continu (`--follow`) ou par lot périodique ?
+- ~~L'importeur doit-il tourner en continu (`--follow`) ou par lot périodique ?~~
+  Les deux : un passage unique, ou `--follow` toutes les `--interval` secondes,
+  et la stack utilise `--follow`. Voir
+  [ADR-019](/decisions/#adr-019--limporteur-garde-ses-deux-cadences).
 - Comment détecter proprement qu'un nœud est muet — un délai fixe, ou un
   multiple de sa période d'émission annoncée ?
-- Que fait l'importeur d'une ligne d'archive illisible : il l'ignore et
-  poursuit, ou il s'arrête ?
-- Faut-il un tableau de bord Grafana provisionné par fichier, ou construit à la
-  main puis exporté ?
+- ~~Que fait l'importeur d'une ligne d'archive illisible : il l'ignore et
+  poursuit, ou il s'arrête ?~~ Il la signale, la compte, avance son repère et
+  poursuit. Voir
+  [ADR-018](/decisions/#adr-018--limporteur-saute-une-ligne-illisible-et-continue).
+- ~~Faut-il un tableau de bord Grafana provisionné par fichier, ou construit à
+  la main puis exporté ?~~ Provisionné par fichier. Voir
+  [ADR-020](/decisions/#adr-020--le-tableau-de-bord-est-provisionné-par-fichier).
 
 ## Résultats
 

@@ -38,16 +38,21 @@ pub fn executer(o: &Options) -> Result<()> {
 
     loop {
         let conventions = charger_conventions(&mut conn)?;
-        let mut total = 0usize;
+        let mut total = Bilan::default();
 
         for fichier in fichiers_archive(&o.data_dir)? {
             let relatif = relatif(&o.data_dir, &fichier);
-            total += importer_fichier(&mut conn, &fichier, &relatif, &conventions)
+            let bilan = importer_fichier(&mut conn, &fichier, &relatif, &conventions)
                 .with_context(|| format!("import de {relatif}"))?;
+            total.importees += bilan.importees;
+            total.ignorees += bilan.ignorees;
         }
 
-        if total > 0 {
-            eprintln!("{total} trames importées");
+        if total.importees > 0 || total.ignorees > 0 {
+            eprintln!(
+                "{} trames importées, {} lignes illisibles ignorées",
+                total.importees, total.ignorees
+            );
         }
         if !o.follow {
             return Ok(());
@@ -120,6 +125,87 @@ fn relatif(racine: &Path, fichier: &Path) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Lecture d'un fichier d'archive, sans base
+// ---------------------------------------------------------------------------
+
+/// Une ligne qu'on n'a pas su lire : où, et pourquoi.
+#[derive(Debug, PartialEq)]
+struct Ignoree {
+    numero: usize,
+    raison: String,
+}
+
+/// Ce qu'on tire d'un fichier d'archive à partir d'un repère.
+struct Releve {
+    /// Les lignes lisibles, avec leur numéro (à partir de 1).
+    lues: Vec<(usize, LigneArchive)>,
+    /// Les lignes illisibles, dans l'ordre.
+    ignorees: Vec<Ignoree>,
+    /// Le nouveau repère : le numéro de la dernière ligne examinée, lisible ou
+    /// non. Jamais en deçà de `deja` : un fichier qui rétrécirait ne fait pas
+    /// reculer l'avancement.
+    derniere: usize,
+}
+
+/// Les lignes d'un fichier, sans leur terminateur (`\n` ou `\r\n`).
+///
+/// Sur des octets plutôt que sur un `&str` : une seule ligne non UTF-8 ne doit
+/// pas rendre tout le fichier illisible.
+fn decouper(contenu: &[u8]) -> Vec<&[u8]> {
+    let mut lignes: Vec<&[u8]> = contenu.split(|&o| o == b'\n').collect();
+    // Un fichier qui finit par `\n` laisse un morceau vide : ce n'est pas une ligne.
+    if lignes.last().is_some_and(|l| l.is_empty()) {
+        lignes.pop();
+    }
+    lignes
+        .into_iter()
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
+        .collect()
+}
+
+/// Lit une ligne d'archive : la trame, `None` pour une ligne blanche, ou la
+/// raison pour laquelle elle est illisible.
+fn lire_ligne(brut: &[u8]) -> Result<Option<LigneArchive>, String> {
+    let texte = std::str::from_utf8(brut)
+        .map_err(|e| format!("UTF-8 invalide à l'octet {}", e.valid_up_to()))?;
+    if texte.trim().is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(texte)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// Lit ce qui suit les `deja` premières lignes. Ne touche ni à la base ni au
+/// fichier : c'est ce qui fait qu'une ligne illisible ne peut ni bloquer les
+/// suivantes ni être modifiée.
+fn analyser(contenu: &[u8], deja: usize) -> Releve {
+    let mut r = Releve {
+        lues: Vec::new(),
+        ignorees: Vec::new(),
+        derniere: deja,
+    };
+
+    for (i, brut) in decouper(contenu).into_iter().enumerate().skip(deja) {
+        let numero = i + 1;
+        r.derniere = numero;
+        match lire_ligne(brut) {
+            Ok(Some(l)) => r.lues.push((numero, l)),
+            Ok(None) => {}
+            Err(raison) => r.ignorees.push(Ignoree { numero, raison }),
+        }
+    }
+    r
+}
+
+/// Ce qu'un passage a fait d'un fichier.
+#[derive(Default)]
+struct Bilan {
+    importees: usize,
+    ignorees: usize,
+}
+
+// ---------------------------------------------------------------------------
 // Import d'un fichier
 // ---------------------------------------------------------------------------
 
@@ -128,43 +214,31 @@ fn importer_fichier(
     fichier: &Path,
     relatif: &str,
     conventions: &Conventions,
-) -> Result<usize> {
+) -> Result<Bilan> {
     let deja: Option<u32> = conn.exec_first(
         "SELECT last_line FROM import_state WHERE source_file = ?",
         (relatif,),
     )?;
     let deja = deja.unwrap_or(0) as usize;
 
-    let contenu = std::fs::read_to_string(fichier)?;
-    let lignes: Vec<&str> = contenu.lines().collect();
-    if lignes.len() <= deja {
-        return Ok(0);
+    let contenu = std::fs::read(fichier)?;
+    let releve = analyser(&contenu, deja);
+    if releve.derniere == deja {
+        return Ok(Bilan::default());
+    }
+
+    // Une ligne illisible est signalée, comptée, et le repère passe au-delà :
+    // elle ne bloque pas les suivantes. Elle reste dans le fichier, que
+    // l'importeur n'ouvre qu'en lecture. Voir ADR-018.
+    for ig in &releve.ignorees {
+        eprintln!("{relatif}:{} ignorée ({})", ig.numero, ig.raison);
     }
 
     let mut noeuds: HashMap<String, u32> = HashMap::new();
     let mut tx = conn.start_transaction(TxOpts::default())?;
     let mut importees = 0usize;
-    let mut derniere = deja;
 
-    for (i, ligne) in lignes.iter().enumerate().skip(deja) {
-        let numero = i + 1;
-        derniere = numero;
-
-        if ligne.trim().is_empty() {
-            continue;
-        }
-
-        let l: LigneArchive = match serde_json::from_str(ligne) {
-            Ok(l) => l,
-            Err(e) => {
-                // Une ligne illisible ne doit pas bloquer le reste de
-                // l'archive : on la signale et on avance. Elle reste dans le
-                // fichier, donc récupérable si on veut y revenir.
-                eprintln!("{relatif}:{numero} ignorée ({e})");
-                continue;
-            }
-        };
-
+    for (numero, l) in releve.lues {
         let node_id = match noeuds.get(&l.frame.node) {
             Some(id) => *id,
             None => {
@@ -220,11 +294,14 @@ fn importer_fichier(
     tx.exec_drop(
         "INSERT INTO import_state (source_file, last_line) VALUES (?, ?)
          ON DUPLICATE KEY UPDATE last_line = VALUES(last_line)",
-        (relatif, derniere as u32),
+        (relatif, releve.derniere as u32),
     )?;
     tx.commit()?;
 
-    Ok(importees)
+    Ok(Bilan {
+        importees,
+        ignorees: releve.ignorees.len(),
+    })
 }
 
 /// Rend l'identifiant du nœud, en le créant s'il est inconnu.
@@ -418,5 +495,149 @@ mod tests {
         let trouves = fichiers_archive(t.chemin()).unwrap();
         assert_eq!(trouves.len(), 1);
         assert!(trouves[0].ends_with("2026-08/N1.ndjson"));
+    }
+
+    // --- Lecture d'un fichier d'archive ---------------------------------
+
+    const BONNE: &str = r#"{"received_at":"2026-08-20T12:00:00.123Z","rssi":-90,"snr":5.4,"frame":{"node":"N1","seq":1,"battery":4.8,"sensors":{"soil-01":1834}}}"#;
+
+    fn numeros<T>(v: &[(usize, T)]) -> Vec<usize> {
+        v.iter().map(|(n, _)| *n).collect()
+    }
+
+    #[test]
+    fn une_ligne_illisible_ne_bloque_pas_les_suivantes() {
+        let contenu = format!("{BONNE}\n{{pas du json\n{BONNE}\n{BONNE}\n");
+        let r = analyser(contenu.as_bytes(), 0);
+
+        assert_eq!(numeros(&r.lues), [1, 3, 4]);
+        assert_eq!(r.ignorees.len(), 1);
+        assert_eq!(r.ignorees[0].numero, 2);
+        assert!(!r.ignorees[0].raison.is_empty());
+        assert_eq!(r.derniere, 4);
+    }
+
+    #[test]
+    fn le_repere_passe_au_dela_d_une_ligne_illisible_finale() {
+        // Sinon le prochain passage la relirait, et la signalerait, à l'infini.
+        let contenu = format!("{BONNE}\nillisible\n");
+        let r = analyser(contenu.as_bytes(), 0);
+
+        assert_eq!(numeros(&r.lues), [1]);
+        assert_eq!(r.derniere, 2);
+
+        let suite = analyser(contenu.as_bytes(), r.derniere);
+        assert!(suite.lues.is_empty() && suite.ignorees.is_empty());
+        assert_eq!(suite.derniere, 2);
+    }
+
+    #[test]
+    fn une_ligne_illisible_deja_passee_n_est_plus_signalee() {
+        let contenu = format!("illisible\n{BONNE}\nautre illisible\n");
+        let r = analyser(contenu.as_bytes(), 2);
+
+        assert_eq!(r.ignorees.len(), 1);
+        assert_eq!(r.ignorees[0].numero, 3);
+        assert_eq!(r.derniere, 3);
+    }
+
+    #[test]
+    fn le_numero_signale_est_celui_du_fichier_pas_de_la_reprise() {
+        let contenu = format!("{BONNE}\n{BONNE}\n{BONNE}\nillisible\n");
+        let r = analyser(contenu.as_bytes(), 3);
+        assert_eq!(r.ignorees[0].numero, 4);
+    }
+
+    #[test]
+    fn une_ligne_non_utf8_n_empeche_pas_de_lire_le_reste_du_fichier() {
+        let mut contenu = Vec::new();
+        contenu.extend_from_slice(BONNE.as_bytes());
+        contenu.extend_from_slice(b"\n\xff\xfe pas du texte\n");
+        contenu.extend_from_slice(BONNE.as_bytes());
+        contenu.push(b'\n');
+        let r = analyser(&contenu, 0);
+
+        assert_eq!(numeros(&r.lues), [1, 3]);
+        assert_eq!(r.ignorees.len(), 1);
+        assert_eq!(r.ignorees[0].numero, 2);
+        assert!(
+            r.ignorees[0].raison.contains("UTF-8"),
+            "{}",
+            r.ignorees[0].raison
+        );
+    }
+
+    #[test]
+    fn du_json_valide_mais_pas_une_trame_est_illisible() {
+        let contenu = [
+            r#"{"rssi":-90}"#,                                  // pas de frame
+            r#"{"received_at":"hier","frame":{"node":"N1"}}"#, // date invalide
+            r#"{"received_at":"2026-08-20T12:00:00Z","frame":{"node":"N1","sensors":{"soil-01":"sec"}}}"#,
+            "[]",
+            "null",
+        ]
+        .join("\n");
+        let r = analyser(contenu.as_bytes(), 0);
+
+        assert!(r.lues.is_empty());
+        assert_eq!(r.ignorees.len(), 5);
+        assert_eq!(r.derniere, 5);
+    }
+
+    #[test]
+    fn le_bruit_de_demarrage_dans_l_archive_est_illisible_pas_fatal() {
+        let contenu = format!("ets Jul 29 2019 12:21:46\n{BONNE}\n");
+        let r = analyser(contenu.as_bytes(), 0);
+        assert_eq!(numeros(&r.lues), [2]);
+        assert_eq!(r.ignorees.len(), 1);
+    }
+
+    #[test]
+    fn les_lignes_blanches_ne_sont_ni_lues_ni_signalees() {
+        let contenu = format!("\n   \n{BONNE}\n\n");
+        let r = analyser(contenu.as_bytes(), 0);
+
+        assert_eq!(numeros(&r.lues), [3]);
+        assert!(r.ignorees.is_empty());
+        assert_eq!(r.derniere, 4);
+    }
+
+    #[test]
+    fn les_fins_de_ligne_windows_et_l_absence_de_derniere_fin_de_ligne() {
+        let contenu = format!("{BONNE}\r\n{BONNE}");
+        let r = analyser(contenu.as_bytes(), 0);
+
+        assert_eq!(numeros(&r.lues), [1, 2]);
+        assert_eq!(r.derniere, 2);
+    }
+
+    #[test]
+    fn un_fichier_plus_court_que_le_repere_ne_fait_pas_reculer_l_avancement() {
+        let r = analyser(format!("{BONNE}\n").as_bytes(), 5);
+        assert!(r.lues.is_empty() && r.ignorees.is_empty());
+        assert_eq!(r.derniere, 5);
+    }
+
+    #[test]
+    fn un_fichier_vide_n_avance_pas() {
+        let r = analyser(b"", 0);
+        assert_eq!(r.derniere, 0);
+        assert!(r.lues.is_empty() && r.ignorees.is_empty());
+    }
+
+    #[test]
+    fn l_importeur_relit_ce_que_le_collecteur_ecrit() {
+        // Le contrat entre les deux binaires tient dans ce fichier texte : une
+        // ligne produite par `vers_archive` doit passer par `analyser`.
+        let recu = "2026-08-20T12:00:00.123Z".parse().unwrap();
+        let brut = r#"{"rssi":-91,"snr":9.5,"frame":{"node":"NODE-001","seq":182,"battery":4.81,"sensors":{"soil-01":1834,"soil-02":1790}}}"#;
+        let (_, ligne) = crate::frame::vers_archive(brut, recu).unwrap();
+        let r = analyser(format!("{ligne}\n").as_bytes(), 0);
+
+        assert!(r.ignorees.is_empty());
+        let (_, l) = &r.lues[0];
+        assert_eq!(l.frame.node, "NODE-001");
+        assert_eq!(l.frame.sensors.len(), 2);
+        assert_eq!(l.received_at, recu);
     }
 }
