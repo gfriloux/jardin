@@ -248,7 +248,9 @@ $ just db-wiring           # quelle sonde est branchée où
 ```
 
 Grafana écoute alors sur `http://localhost:3000`, avec sa source de données déjà
-provisionnée. Le collecteur et l'importeur s'ajoutent avec
+provisionnée. Son port n'est publié que sur la boucle locale : quand la stack
+tournera sur une autre machine que celle du navigateur, c'est la ligne `ports:`
+du service `grafana`, dans `stack/compose.yaml`, qu'il faudra changer. Le collecteur et l'importeur s'ajoutent avec
 `just stack-up-collector` quand ils existeront — un profil Compose les tient à
 l'écart d'ici là, comme Home Assistant, conservé sous le profil `ha` pour
 [O9](/objectifs/o9-irrigation/).

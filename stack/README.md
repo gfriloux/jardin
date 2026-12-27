@@ -12,6 +12,15 @@ $ just stack-down
 
 Home Assistant écoute ensuite sur http://localhost:8123.
 
+## Grafana, sur la boucle locale
+
+Grafana écoute sur http://localhost:3000 et nulle part ailleurs : comme MariaDB
+et mosquitto, son port n'est publié que sur `127.0.0.1`. Le jour où la stack
+tourne sur une autre machine que celle du navigateur — le Raspberry Pi, par
+exemple — c'est la ligne `ports:` du service `grafana` dans `compose.yaml`
+qu'on change, en remplaçant `127.0.0.1` par l'adresse de cette machine sur le
+réseau local.
+
 ## Le port série, dans un conteneur
 
 Le collecteur lit la passerelle LoRa branchée en USB. Deux précautions.
