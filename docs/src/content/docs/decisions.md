@@ -938,3 +938,42 @@ sur les vingt dernières trames du nœud.
 déclaré côté serveur, dans le référentiel, jamais dans la trame. Ou le besoin
 d'être prévenu : ce serait une alerte Grafana sur `state`, la question que pose
 [O8](/objectifs/o8-exploitation/).
+
+---
+
+## ADR-023 — Le format de la trame s'éprouve sur l'hôte, par un fichier partagé
+
+**Statut :** ✅ actée · 27 décembre 2026
+
+**Contexte.** La trame que le nœud émet est composée à la main dans
+`11-node-mux`, et c'est le seul format dont dépendent le collecteur, MariaDB et
+Grafana. Il n'était éprouvé qu'en flashant une carte et en lisant le moniteur
+série. Le test du collecteur nommé d'après `09-gateway-reception` cite une ligne
+recopiée à la main : rien ne la liait au firmware.
+
+**Décision.** La composition vit dans `firmware/include/trame.h`, sans aucune
+dépendance à Arduino. `just fw-test` la compile avec le `g++` du dev shell et
+l'exécute (ASan et UBSan actifs) : ni PlatformIO `native`, ni chaîne ESP, ni
+paquet de plus dans le flake. La fonction n'alloue pas : elle écrit dans le
+tampon de l'appelant et rend la longueur, ou -1 si la trame ne tient pas — le
+garde-fou « rien n'est émis » du croquis, inchangé. Le fichier
+`firmware/test-hote/trames.txt` (une trame par ligne, de une à trois valeurs)
+est lu par les deux suites : l'essai hôte exige que le firmware produise ces
+lignes à l'octet près, `cargo test` que le collecteur les accepte.
+
+**Conséquences.**
+
+- Changer le format casse l'un des deux essais tant que le fichier et l'autre
+  côté ne suivent pas : la dérive se voit en CI, pas au jardin.
+- `fw-check` rejoue `fw-test` avant de compiler ; la CI a en plus un job
+  `firmware hôte` qui répond en une minute.
+- `08-node-emission` garde son propre `snprintf` (une seule voie, tampon de
+  128 octets, nom de voie unique) : il est dépassé, et le toucher n'apporterait
+  rien. Il n'est donc pas couvert par ces essais.
+- Les octets émis par `11-node-mux` ne changent pas ; ce qui est vérifié sur
+  l'hôte n'a en revanche pas été essayé sur carte.
+
+**Ce qui la changerait.** Un second croquis émetteur qui voudrait la même
+trame (il suffirait de l'inclure), ou un format qui cesserait d'être du JSON
+écrit à la main : il faudrait alors une vraie bibliothèque, et les essais
+changeraient de nature.

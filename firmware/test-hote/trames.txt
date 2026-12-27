@@ -1,0 +1,3 @@
+{"node":"NODE-001","seq":48,"battery":4.81,"sensors":{"soil-01":2121}}
+{"node":"NODE-001","seq":49,"battery":4.81,"sensors":{"soil-01":2121,"soil-02":1834}}
+{"node":"NODE-001","seq":50,"battery":0.00,"sensors":{"soil-01":2121,"soil-02":1834,"soil-03":0}}

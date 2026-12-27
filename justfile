@@ -147,13 +147,21 @@ _fw-port:
     fi
     echo "$port"
 
-# Compile tous les croquis. Ne nécessite aucune carte branchée.
-fw-check:
+# Éprouve sur l'hôte ce qui n'a pas besoin de carte : le format de la trame.
+# g++ seul, sans la chaîne ESP. Les mêmes lignes sont relues par `col-check`.
+fw-test:
+    mkdir -p firmware/.test
+    g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+        -o firmware/.test/trame_test firmware/test-hote/trame_test.cpp
+    firmware/.test/trame_test firmware/test-hote/trames.txt
+
+# Essais hôte, puis compile tous les croquis. Ne nécessite aucune carte branchée.
+fw-check: fw-test
     cd firmware && pio run
 
 # Supprime les objets de compilation du firmware.
 fw-clean:
-    rm -rf firmware/.pio
+    rm -rf firmware/.pio firmware/.test
 
 # ─── Coque des sondes ───────────────────────────────────────────────────────
 

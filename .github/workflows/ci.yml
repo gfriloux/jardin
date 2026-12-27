@@ -97,6 +97,23 @@ jobs:
       - name: just flake-check
         run: nix develop --command just flake-check
 
+  # Rapide, sans PlatformIO : g++ du dev shell. `fw-check` le rejoue, mais ce
+  # job répond en une minute quand le job firmware en prend vingt.
+  firmware-hote:
+    name: firmware hôte (just fw-test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: just fw-test (format de la trame, sur l'hôte)
+        run: nix develop --command just fw-test
+
   firmware:
     name: firmware (just fw-check)
     runs-on: ubuntu-latest
