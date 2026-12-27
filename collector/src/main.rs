@@ -24,7 +24,11 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "jardin", version, about = "Collecteur du réseau de télémétrie du jardin")]
+#[command(
+    name = "jardin",
+    version,
+    about = "Collecteur du réseau de télémétrie du jardin"
+)]
 struct Cli {
     #[command(subcommand)]
     commande: Commande,
@@ -35,7 +39,11 @@ enum Commande {
     /// Lit la passerelle et écrit l'archive. Tourne indéfiniment.
     Collect {
         /// Port série de la passerelle.
-        #[arg(long, env = "JARDIN_SERIAL_PORT", default_value = "/dev/jardin-gateway")]
+        #[arg(
+            long,
+            env = "JARDIN_SERIAL_PORT",
+            default_value = "/dev/jardin-gateway"
+        )]
         port: PathBuf,
 
         #[arg(long, env = "JARDIN_BAUD", default_value_t = 115_200)]
@@ -74,9 +82,23 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.commande {
-        Commande::Collect { port, baud, data_dir } => collect::executer(&port, baud, &data_dir),
-        Commande::Import { data_dir, db_url, follow, interval, rejouer } => {
-            import::executer(&import::Options { data_dir, db_url, follow, interval, rejouer })
-        }
+        Commande::Collect {
+            port,
+            baud,
+            data_dir,
+        } => collect::executer(&port, baud, &data_dir),
+        Commande::Import {
+            data_dir,
+            db_url,
+            follow,
+            interval,
+            rejouer,
+        } => import::executer(&import::Options {
+            data_dir,
+            db_url,
+            follow,
+            interval,
+            rejouer,
+        }),
     }
 }

@@ -344,9 +344,9 @@ coque-carte-clean:
 col-build:
     cd collector && cargo build --release
 
-# Tests unitaires et clippy.
+# Format, tests unitaires et clippy.
 col-check:
-    cd collector && cargo test && cargo clippy --all-targets -- -D warnings
+    cd collector && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings
 
 # Collecte depuis le port série simulé, vers l'archive (Ctrl-C pour arrêter).
 col-collect port="/tmp/jardin-gateway":

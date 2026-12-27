@@ -16,7 +16,11 @@ use crate::frame;
 const ATTENTE_RECONNEXION: Duration = Duration::from_secs(5);
 
 pub fn executer(port: &Path, baud: u32, data_dir: &Path) -> Result<()> {
-    eprintln!("collecte : {} @ {baud} bauds -> {}", port.display(), data_dir.display());
+    eprintln!(
+        "collecte : {} @ {baud} bauds -> {}",
+        port.display(),
+        data_dir.display()
+    );
 
     let mut archive = Archive::new(data_dir.to_path_buf());
 
@@ -94,7 +98,10 @@ struct Archive {
 
 impl Archive {
     fn new(racine: PathBuf) -> Self {
-        Self { racine, ouverts: HashMap::new() }
+        Self {
+            racine,
+            ouverts: HashMap::new(),
+        }
     }
 
     /// Fichier d'un nœud pour le mois de `instant` (UTC) : `AAAA-MM/NODE.ndjson`.
@@ -120,7 +127,10 @@ impl Archive {
             self.ouverts.insert(chemin.clone(), f);
         }
 
-        let f = self.ouverts.get_mut(&chemin).expect("inséré juste au-dessus");
+        let f = self
+            .ouverts
+            .get_mut(&chemin)
+            .expect("inséré juste au-dessus");
         writeln!(f, "{ligne}")?;
         // Vidage à chaque ligne : une coupure de courant ne doit pas coûter les
         // mesures encore en tampon. Le débit est de quelques lignes par minute,

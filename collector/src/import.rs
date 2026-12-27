@@ -255,7 +255,15 @@ fn importer_fichier(
                                 source_file, source_line)
              VALUES (?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE id = id",
-            (node_id, l.frame.seq, &recu, l.rssi, l.snr, relatif, numero as u32),
+            (
+                node_id,
+                l.frame.seq,
+                &recu,
+                l.rssi,
+                l.snr,
+                relatif,
+                numero as u32,
+            ),
         )?;
 
         let frame_id: Option<u64> = tx.exec_first(
