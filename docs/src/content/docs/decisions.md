@@ -913,8 +913,8 @@ sur les vingt dernières trames du nœud.
   période affichée : un nœud muet depuis plus longtemps que la période reste à
   l'écran, en rouge, au lieu d'en disparaître.
 - Les trois nombres sont dans `stack/mariadb/schema/004-vues.sql`, en tête de la
-  vue. Les changer, c'est modifier ce fichier et le rejouer — il ne contient que
-  des `CREATE OR REPLACE`. Le tableau de bord n'en connaît aucun.
+  vue. Les changer, c'est modifier ce fichier et le rejouer par `just db-vues` —
+  il ne contient que des `CREATE OR REPLACE`. Le tableau de bord n'en connaît aucun.
 - **Un changement de période se paie une fois.** Quand un nœud passera d'une
   minute à un quart d'heure, la médiane restera à 60 s jusqu'à ce que dix des
   dix-neuf écarts soient nouveaux : pendant deux heures et demie, il sera affiché
@@ -928,7 +928,8 @@ sur les vingt dernières trames du nœud.
   est en base. Si l'importeur s'arrête, **tous** les nœuds passent muets — c'est
   le bon signal, même s'il ne dit pas lequel des deux est en panne.
 - La vue s'éprouve sans Grafana : `stack/mariadb/tests/v_node_status.sql` pose
-  des nœuds d'essai à une heure figée, compare, et annule tout.
+  des nœuds d'essai à une heure figée, compare, et annule tout. `just db-check`
+  la joue, et la CI avec lui.
 - Ce n'est pas une alerte. Il faut regarder le tableau de bord pour le voir.
 
 **Ce qui la changerait.** Un nœud dont le rythme est irrégulier par construction

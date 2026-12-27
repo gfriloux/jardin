@@ -229,6 +229,10 @@ On n'interroge jamais `measurement` directement.
 | `v_placement_anomalies` | les positions incohérentes avec leur zone |
 | `v_node_status` | par nœud : dernière trame, intervalle habituel, et s'il est `ok`, `muet` ou `inconnu` |
 
+Les fichiers de schéma ne sont joués qu'à la création de la base : sur une base
+déjà en service, `just db-vues` rejoue les vues, et `just db-check` éprouve le
+schéma et les vues sur un serveur jetable.
+
 La calibration n'est **jamais écrite** dans les données. La corriger recalcule
 tout l'historique, sans migration — c'est la promesse de
 [ADR-002](/decisions/#adr-002--on-stocke-la-valeur-adc-brute), tenue par une

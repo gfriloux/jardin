@@ -65,6 +65,23 @@ jobs:
       - name: just stack-check (syntaxe du compose)
         run: nix develop --command just stack-check
 
+  db:
+    name: db (just db-check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # MariaDB vient du dev shell et tourne dans un répertoire temporaire :
+      # ni Docker ni service du runner.
+      - name: just db-check (schéma de zéro + épreuves SQL)
+        run: nix develop --command just db-check
+
   flake:
     name: flake (just flake-check)
     runs-on: ubuntu-latest

@@ -57,6 +57,10 @@
             # stack de test locale
             mosquitto
             jq
+
+            # stack/mariadb/ — `just db-check` charge le schéma et joue les
+            # épreuves SQL sur un serveur jetable, sans Docker.
+            mariadb
           ];
 
           # serialport-rs se lie à libudev via pkg-config

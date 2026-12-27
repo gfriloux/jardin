@@ -407,6 +407,64 @@ db:
 db-wiring:
     cd stack && docker compose exec -T mariadb mariadb -ujardin -p"$(grep '^MARIADB_PASSWORD=' .env | cut -d= -f2-)" jardin --table -e 'SELECT * FROM v_current_wiring'
 
+# Rejoue les vues sur la base en service. Les fichiers de schéma ne sont joués
+# qu'à la création du volume : c'est ce qui applique une vue ajoutée ou modifiée
+# à une base déjà en place. Sans risque, 004-vues.sql ne contient que des
+# CREATE OR REPLACE VIEW.
+db-vues:
+    cd stack && docker compose exec -T mariadb mariadb -ujardin -p"$(grep '^MARIADB_PASSWORD=' .env | cut -d= -f2-)" jardin < mariadb/schema/004-vues.sql && echo "vues rejouées"
+
+# Charge le schéma de zéro et joue les épreuves SQL, sur un MariaDB jetable.
+# Sans Docker : le serveur vient du dev shell, vit dans un répertoire
+# temporaire et n'écoute que sur un socket local.
+db-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    racine=$PWD
+    tmp=$(mktemp -d)
+    # Arrêt du serveur et ménage, y compris quand une épreuve échoue.
+    serveur=
+    fin() {
+      if [ -n "$serveur" ]; then
+        kill "$serveur" 2>/dev/null || true
+        wait "$serveur" 2>/dev/null || true
+      fi
+      rm -rf "$tmp"
+    }
+    trap fin EXIT
+
+    mariadb-install-db --no-defaults --datadir="$tmp/data" \
+      --auth-root-authentication-method=normal >"$tmp/install.log" 2>&1 \
+      || { cat "$tmp/install.log" >&2; exit 1; }
+
+    # Le socket est nommé relativement au répertoire de données : un chemin de
+    # socket Unix est limité à 107 caractères, et un TMPDIR profond les dépasse.
+    cd "$tmp/data"
+    mariadbd --no-defaults --datadir="$tmp/data" --socket=s.sock \
+      --skip-networking --pid-file="$tmp/pid" \
+      --character-set-server=utf8mb4 >"$tmp/serveur.log" 2>&1 &
+    serveur=$!
+    for _ in $(seq 150); do
+      mariadb-admin --no-defaults -S s.sock -uroot ping >/dev/null 2>&1 && break
+      sleep 0.2
+    done
+    mariadb-admin --no-defaults -S s.sock -uroot ping >/dev/null 2>&1 \
+      || { cat "$tmp/serveur.log" >&2; echo "le serveur n'a pas démarré" >&2; exit 1; }
+
+    sql() { mariadb --no-defaults -S s.sock -uroot "$@"; }
+    sql -e "CREATE DATABASE jardin CHARACTER SET utf8mb4"
+
+    # Même ordre que docker-entrypoint-initdb.d : l'ordre alphabétique.
+    for f in "$racine"/stack/mariadb/schema/*.sql; do
+      echo "schéma  ${f#"$racine"/}"
+      sql jardin < "$f"
+    done
+    for f in "$racine"/stack/mariadb/tests/*.sql; do
+      echo "épreuve ${f#"$racine"/}"
+      sql jardin --table < "$f"
+    done
+    echo "base OK"
+
 # Recrée la base de zéro. DÉTRUIT l'index, jamais l'archive NDJSON.
 db-reset:
     cd stack && docker compose down && docker volume rm jardin_mariadb-data && docker compose up -d mariadb
