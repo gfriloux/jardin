@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -91,13 +91,13 @@ fn tronquer(s: &str, n: usize) -> String {
 }
 
 /// Les fichiers de l'archive, un par nœud et par mois, ouverts en ajout.
-struct Archive {
+pub(crate) struct Archive {
     racine: PathBuf,
     ouverts: HashMap<PathBuf, File>,
 }
 
 impl Archive {
-    fn new(racine: PathBuf) -> Self {
+    pub(crate) fn new(racine: PathBuf) -> Self {
         Self {
             racine,
             ouverts: HashMap::new(),
@@ -105,7 +105,7 @@ impl Archive {
     }
 
     /// Fichier d'un nœud pour le mois de `instant` (UTC) : `AAAA-MM/NODE.ndjson`.
-    fn chemin(&self, node: &str, instant: DateTime<Utc>) -> PathBuf {
+    pub(crate) fn chemin(&self, node: &str, instant: DateTime<Utc>) -> PathBuf {
         let mois = instant.format("%Y-%m").to_string();
         self.racine.join(mois).join(format!("{node}.ndjson"))
     }
@@ -118,11 +118,23 @@ impl Archive {
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("création de {}", parent.display()))?;
             }
-            let f = OpenOptions::new()
+            let mut f = OpenOptions::new()
                 .create(true)
                 .append(true)
+                // Lecture, pour regarder le dernier octet. Elle n'affecte pas
+                // l'écriture : en mode ajout, elle va toujours en fin de fichier.
+                .read(true)
                 .open(&chemin)
                 .with_context(|| format!("ouverture de {}", chemin.display()))?;
+            if terminer_la_ligne(&mut f)
+                .with_context(|| format!("lecture de la fin de {}", chemin.display()))?
+            {
+                eprintln!(
+                    "archive : {} finissait au milieu d'une ligne (collecteur coupé ?), \
+                     fin de ligne ajoutée",
+                    chemin.display()
+                );
+            }
             eprintln!("archive : {}", chemin.display());
             self.ouverts.insert(chemin.clone(), f);
         }
@@ -131,13 +143,38 @@ impl Archive {
             .ouverts
             .get_mut(&chemin)
             .expect("inséré juste au-dessus");
-        writeln!(f, "{ligne}")?;
+        // Un seul `write` pour la ligne et son `\n` : `writeln!` les écrirait en
+        // deux fois, et une coupure entre les deux laisserait une trame entière
+        // sans terminateur.
+        f.write_all(format!("{ligne}\n").as_bytes())?;
         // Vidage à chaque ligne : une coupure de courant ne doit pas coûter les
         // mesures encore en tampon. Le débit est de quelques lignes par minute,
         // le coût est nul.
         f.flush()?;
         Ok(())
     }
+}
+
+/// Si le fichier ne finit pas par `\n`, en ajoute un. Rend `true` dans ce cas.
+///
+/// Un collecteur coupé au milieu d'une ligne (courant, `kill -9`) laisse un
+/// fragment sans terminateur. Sans ce `\n`, la première trame écrite après la
+/// relance se collerait au fragment : une seule ligne illisible, qui coûterait
+/// deux trames dont une valide. Avec lui, le fragment reste seul sur sa ligne.
+/// Le fragment lui-même n'est jamais touché : l'archive ne se réécrit pas.
+fn terminer_la_ligne(f: &mut File) -> std::io::Result<bool> {
+    if f.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::End(-1))?;
+    let mut dernier = [0u8; 1];
+    f.read_exact(&mut dernier)?;
+    if dernier[0] == b'\n' {
+        return Ok(false);
+    }
+    f.write_all(b"\n")?;
+    f.flush()?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -377,6 +414,87 @@ mod tests {
         let l = lignes(&dossier.join("N1.ndjson"));
         assert_eq!(l.len(), 2);
         assert_eq!(l[0], "ligne-deja-la");
+    }
+
+    // --- Écriture coupée par un arrêt brutal -----------------------------
+
+    #[test]
+    fn un_fragment_sans_fin_de_ligne_ne_se_colle_pas_a_la_trame_suivante() {
+        let t = Temporaire::nouveau("fragment");
+        let dossier = t.chemin().join("2026-08");
+        std::fs::create_dir_all(&dossier).unwrap();
+        let fragment = r#"{"received_at":"2026-08-20T11:59:59.000Z","rssi":-9"#;
+        std::fs::write(
+            dossier.join("N1.ndjson"),
+            format!("{}\n{fragment}", trame("N1", 1)),
+        )
+        .unwrap();
+
+        collecter(
+            t.chemin(),
+            format!("{}\n", trame("N1", 2)).as_bytes(),
+            "2026-08-20T12:00:00Z",
+        );
+
+        let l = lignes(&dossier.join("N1.ndjson"));
+        assert_eq!(l.len(), 3, "{l:?}");
+        assert_eq!(
+            l[1], fragment,
+            "le fragment reste tel quel, seul sur sa ligne"
+        );
+        assert!(l[2].contains(r#""seq":2"#));
+        assert!(serde_json::from_str::<serde_json::Value>(&l[2]).is_ok());
+    }
+
+    #[test]
+    fn un_fichier_qui_finit_par_une_fin_de_ligne_n_en_recoit_pas_de_plus() {
+        let t = Temporaire::nouveau("propre");
+        collecter(
+            t.chemin(),
+            format!("{}\n", trame("N1", 1)).as_bytes(),
+            "2026-08-20T12:00:00Z",
+        );
+        collecter(
+            t.chemin(),
+            format!("{}\n", trame("N1", 2)).as_bytes(),
+            "2026-08-20T12:05:00Z",
+        );
+
+        let contenu = std::fs::read_to_string(t.chemin().join("2026-08/N1.ndjson")).unwrap();
+        assert!(
+            !contenu.contains("\n\n"),
+            "ligne vide ajoutée : {contenu:?}"
+        );
+        assert_eq!(contenu.lines().count(), 2);
+    }
+
+    #[test]
+    fn un_fichier_vide_ne_recoit_pas_de_fin_de_ligne() {
+        let t = Temporaire::nouveau("vide");
+        let dossier = t.chemin().join("2026-08");
+        std::fs::create_dir_all(&dossier).unwrap();
+        std::fs::write(dossier.join("N1.ndjson"), "").unwrap();
+
+        collecter(
+            t.chemin(),
+            format!("{}\n", trame("N1", 1)).as_bytes(),
+            "2026-08-20T12:00:00Z",
+        );
+
+        assert_eq!(lignes(&dossier.join("N1.ndjson")).len(), 1);
+    }
+
+    #[test]
+    fn la_fin_de_ligne_n_est_ajoutee_qu_a_l_ouverture_du_fichier() {
+        // Le même processus écrit des lignes entières : il n'a pas à relire la
+        // fin du fichier à chaque trame.
+        let t = Temporaire::nouveau("une-fois");
+        let mut archive = Archive::new(t.chemin().to_path_buf());
+        let quand = instant("2026-08-20T12:00:00Z");
+        for seq in 1..=3 {
+            archive.ecrire("N1", &trame("N1", seq), quand).unwrap();
+        }
+        assert_eq!(lignes(&t.chemin().join("2026-08/N1.ndjson")).len(), 3);
     }
 
     // --- tronquer -------------------------------------------------------
