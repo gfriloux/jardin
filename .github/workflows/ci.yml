@@ -1,0 +1,111 @@
+name: CI
+
+# Portes de qualité sur push et PR. Chaque job appelle une recette du justfile
+# dans le dev shell Nix : même définition qu'en local, le justfile fait foi.
+# Un job par domaine, pour qu'un échec dise où il se trouve.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+# Un seul run par ref : les push successifs annulent les runs obsolètes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    name: docs (just ci)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: just ci (typage + build + liens)
+        run: nix develop --command just ci
+
+  collector:
+    name: collector (just col-check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # Pas de `cargo fmt --check` : le code n'est pas encore formaté, et une
+      # CI rouge dès le premier jour ne dirait plus rien.
+      - name: just col-check (tests + clippy)
+        run: nix develop --command just col-check
+
+  stack:
+    name: stack (just stack-check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # La recette copie stack/.env.example en stack/.env : des valeurs
+      # d'exemple, aucun secret. `docker compose` est celui du runner.
+      - name: just stack-check (syntaxe du compose)
+        run: nix develop --command just stack-check
+
+  flake:
+    name: flake (just flake-check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: just flake-check
+        run: nix develop --command just flake-check
+
+  firmware:
+    name: firmware (just fw-check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # Le `platformio` du flake est un environnement FHS, lancé par bwrap.
+      # Ubuntu 24.04 interdit par défaut les espaces de noms utilisateur non
+      # privilégiés, et bwrap échoue alors sur « setting up uid map ».
+      - name: Autoriser bwrap
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # Plateforme, chaîne de compilation et bibliothèques : tout est épinglé
+      # dans platformio.ini, qui sert donc de clé.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+
+      - name: just fw-check (compile tous les croquis)
+        run: nix develop --command just fw-check
