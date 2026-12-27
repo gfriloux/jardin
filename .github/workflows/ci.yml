@@ -45,9 +45,7 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
 
-      # Pas de `cargo fmt --check` : le code n'est pas encore formaté, et une
-      # CI rouge dès le premier jour ne dirait plus rien.
-      - name: just col-check (tests + clippy)
+      - name: just col-check (format + tests + clippy)
         run: nix develop --command just col-check
 
   stack:
