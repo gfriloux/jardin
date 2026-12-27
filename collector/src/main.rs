@@ -15,6 +15,8 @@
 mod collect;
 mod frame;
 mod import;
+#[cfg(test)]
+mod testutil;
 
 use std::path::PathBuf;
 
