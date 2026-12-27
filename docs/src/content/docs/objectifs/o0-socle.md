@@ -126,7 +126,8 @@ Et côté firmware :
 | `just fw 01-blink` | compile, téléverse et ouvre le moniteur série |
 | `just fw-build 03-radio` | compile seulement |
 | `just fw-monitor 04-sonde` | moniteur série seul |
-| `just fw-check` | compile tous les croquis, sans carte branchée |
+| `just fw-test` | éprouve sur l'hôte le format de la trame, sans carte ni chaîne ESP |
+| `just fw-check` | `fw-test`, puis compile tous les croquis, sans carte branchée |
 | `just fw-clean` | supprime les objets de compilation |
 
 `just links` mérite un mot : Starlight ne vérifie pas les liens internes, et une

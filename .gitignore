@@ -12,6 +12,7 @@ docs/.astro/
 # PlatformIO
 .pio/
 firmware/.pio/
+firmware/.test/
 
 # Rust
 target/

@@ -135,6 +135,40 @@ mod tests {
     }
 
     #[test]
+    fn accepte_les_trames_du_fichier_partage_avec_le_firmware() {
+        // `firmware/test-hote/trames.txt` est aussi lu par l'essai hôte du
+        // firmware (`just fw-test`), qui exige que `formater_trame` produise
+        // ces lignes à l'octet près. Si le format du nœud dérive, c'est cet
+        // essai-là qui casse ; si le collecteur cesse de comprendre le format,
+        // c'est celui-ci. Aucun des deux ne peut changer sans l'autre.
+        let lignes = include_str!("../../firmware/test-hote/trames.txt");
+        let attendu = [
+            (48, 4.81, vec![("soil-01", 2121.0)]),
+            (49, 4.81, vec![("soil-01", 2121.0), ("soil-02", 1834.0)]),
+            (
+                50,
+                0.0,
+                vec![("soil-01", 2121.0), ("soil-02", 1834.0), ("soil-03", 0.0)],
+            ),
+        ];
+        assert_eq!(lignes.lines().count(), attendu.len());
+
+        for (ligne, (seq, batterie, capteurs)) in lignes.lines().zip(attendu) {
+            let brut = format!(r#"{{"rssi":-90,"snr":5.4,"frame":{ligne}}}"#);
+            let (node, archive) = vers_archive(&brut, instant()).unwrap();
+            assert_eq!(node, "NODE-001");
+
+            let archive: LigneArchive = serde_json::from_str(&archive).unwrap();
+            assert_eq!(archive.frame.seq, Some(seq));
+            assert_eq!(archive.frame.battery, Some(batterie));
+            assert_eq!(archive.frame.sensors.len(), capteurs.len());
+            for (nom, valeur) in capteurs {
+                assert_eq!(archive.frame.sensors[nom], valeur, "{ligne}");
+            }
+        }
+    }
+
+    #[test]
     fn laisse_passer_un_champ_inconnu() {
         // Le jour où le firmware ajoute quelque chose, ça ne doit pas se perdre.
         let brut = r#"{"rssi":-91,"frame":{"node":"N1","firmware":"0.4.2"}}"#;

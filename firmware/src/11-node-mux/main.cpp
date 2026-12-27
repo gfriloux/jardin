@@ -22,6 +22,7 @@
 #include <RadioLib.h>
 
 #include "board.h"
+#include "trame.h"
 
 // --- Paramètres radio ------------------------------------------------------
 //
@@ -179,22 +180,18 @@ void loop() {
 
   float batterie = lire_batterie();
 
-  // Trame du modèle de données. Composée à la main : quelques champs ne
-  // justifient pas une bibliothèque JSON dans un firmware qui doit dormir.
+  // Trame du modèle de données. Le format vit dans trame.h, éprouvé sur
+  // l'hôte par `just fw-test`.
+  Mesure mesures[N_VOIES];
+  for (int i = 0; i < N_VOIES; i++) {
+    mesures[i] = {VOIES[i].nom, valeurs[i]};
+  }
+
   char trame[192];
-  int n = snprintf(trame, sizeof(trame),
-                   "{\"node\":\"%s\",\"seq\":%lu,\"battery\":%.2f,\"sensors\":{",
-                   NODE_ID, (unsigned long)seq, batterie);
+  int n = formater_trame(trame, sizeof(trame), NODE_ID, seq, batterie, mesures,
+                         N_VOIES);
 
-  for (int i = 0; i < N_VOIES && n > 0 && n < (int)sizeof(trame); i++) {
-    n += snprintf(trame + n, sizeof(trame) - n, "%s\"%s\":%d",
-                  i ? "," : "", VOIES[i].nom, valeurs[i]);
-  }
-  if (n > 0 && n < (int)sizeof(trame)) {
-    n += snprintf(trame + n, sizeof(trame) - n, "}}");
-  }
-
-  if (n < 0 || n >= (int)sizeof(trame)) {
+  if (n < 0) {
     Serial.println("trame tronquee : rien n'est emis");
     delay(PERIODE_PLANCHER_MS);
     return;
