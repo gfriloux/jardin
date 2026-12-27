@@ -109,6 +109,11 @@ Trois propriétés qui en découlent, toutes vérifiées par des tests :
 Chaque ligne est vidée sur disque immédiatement. À quelques trames par minute,
 le coût est nul, et une coupure de courant ne fait pas perdre le tampon.
 
+Une coupure en pleine écriture peut laisser une ligne tronquée, sans `\n`. À la
+réouverture, le collecteur termine d'abord cette ligne : le fragment reste seul
+dans l'archive, et la trame suivante ne s'y colle pas. Voir
+[ADR-021](/decisions/#adr-021--une-ligne-sans-fin-de-ligne-nest-pas-encore-une-ligne).
+
 ### `import` est rejouable
 
 Deux mécanismes complémentaires :
@@ -121,6 +126,11 @@ Deux mécanismes complémentaires :
 Une ligne d'archive illisible est signalée (fichier, numéro, raison), comptée,
 puis dépassée : elle ne bloque pas celles qui suivent et n'est jamais modifiée.
 Voir [ADR-018](/decisions/#adr-018--limporteur-saute-une-ligne-illisible-et-continue).
+
+Une dernière ligne sans `\n` n'est pas examinée : le collecteur est peut-être en
+train de l'écrire, et le repère reste avant elle. Elle est reprise une fois
+terminée, ou, quand le mois UTC du fichier est passé, examinée comme les autres.
+Voir [ADR-021](/decisions/#adr-021--une-ligne-sans-fin-de-ligne-nest-pas-encore-une-ligne).
 
 `--rejouer` efface les repères et relit toute l'archive : l'opération est sans
 effet de bord, et c'est ce qui rend la base jetable.

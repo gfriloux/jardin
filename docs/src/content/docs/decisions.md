@@ -608,7 +608,8 @@ seulement pour ces capteurs-là, et pour une raison qu'on saurait nommer.
 
 ## ADR-018 — L'importeur saute une ligne illisible et continue
 
-**Statut :** ✅ actée · 27 décembre 2026
+**Statut :** ✅ actée · 27 décembre 2026 · 🔄 dernière conséquence révisée par
+[ADR-021](#adr-021--une-ligne-sans-fin-de-ligne-nest-pas-encore-une-ligne)
 
 **Contexte.** L'archive est un fichier texte, une trame par ligne, que le
 collecteur complète et que personne ne réécrit. L'importeur la relit pour
@@ -661,10 +662,10 @@ Les lignes blanches, elles, sont passées sans bruit.
   lignes sautées ne reviennent que par `--rejouer`. Le bilan chiffré sur la
   sortie d'erreur est ce qui permet de le remarquer ; il n'y a pas d'alerte
   dessus.
-- Une ligne finale qui serait coupée **pendant** qu'on la lit serait sautée, et
-  le repère passerait au-delà. Le collecteur écrit chaque trame sur sa ligne et
-  la vide aussitôt, ce qui rend le cas improbable ; il reste
-  rattrapable par `--rejouer`.
+- ~~Une ligne finale coupée **pendant** qu'on la lit était sautée, et le repère
+  passait au-delà.~~ Ce n'est plus le cas : une dernière ligne sans `\n` n'est
+  pas examinée tant que son fichier peut grandir. Voir
+  [ADR-021](#adr-021--une-ligne-sans-fin-de-ligne-nest-pas-encore-une-ligne).
 
 **Ce qui la changerait.** Des lignes illisibles qui deviendraient fréquentes :
 elles ne seraient plus un accident mais le symptôme d'un défaut en amont, et
@@ -764,3 +765,73 @@ l'interface pour l'exporter ensuite.
 fréquente : un outil qui génère le JSON depuis une description plus courte
 (Grafonnet, par exemple) serait alors à considérer, sans que le principe du
 fichier change.
+
+---
+
+## ADR-021 — Une ligne sans fin de ligne n'est pas encore une ligne
+
+**Statut :** ✅ actée · 27 décembre 2026
+
+**Contexte.** [ADR-018](#adr-018--limporteur-saute-une-ligne-illisible-et-continue)
+laissait un cas ouvert : une dernière ligne que le collecteur est en train
+d'écrire, ou qu'une coupure de courant a tronquée. L'importeur l'examinait, la
+trouvait illisible, et avançait son repère au-delà. Deux pertes en découlaient.
+Si la ligne n'était que **en cours d'écriture**, une trame valide était sautée
+pour de bon, sauf `--rejouer`. Et si l'écriture avait été **coupée**, le
+collecteur relancé écrivait sa première trame à la suite du fragment, sur la
+même ligne : le fragment et une trame valide devenaient une seule ligne
+illisible. Un arrêt brutal coûtait deux trames, dont une valide.
+
+**Décision.** Deux règles, une de chaque côté de l'archive.
+
+- **Le collecteur** ouvre un fichier en ajout ; si son dernier octet n'est pas
+  `\n`, il écrit d'abord un `\n`. Le fragment reste dans l'archive, seul sur sa
+  ligne, tel quel — l'archive ne se réécrit jamais. Il écrit aussi chaque trame
+  et son `\n` en un seul `write`, pour qu'une coupure ne les sépare pas.
+- **L'importeur** n'examine pas une dernière ligne sans `\n` et laisse le repère
+  avant elle : elle est peut-être en cours d'écriture. Elle sera reprise à un
+  passage suivant, une fois terminée.
+  - **Exception : un fichier complet.** Le collecteur choisit le fichier d'après
+    le mois **UTC** de réception (`Archive::chemin`). Quand ce mois est passé
+    depuis plus d'une heure (le délai laisse finir une écriture commencée à
+    23 h 59 min 59 s), plus personne n'écrit dans ce fichier : sa dernière ligne
+    sans `\n` est examinée comme n'importe quelle autre, donc signalée si elle
+    est illisible, et le repère passe au-delà. Le mois se lit dans la clé du
+    fichier (`AAAA-MM/…`) ; une clé qu'on ne sait pas lire n'est jamais tenue pour
+    complète.
+
+**Pourquoi.**
+
+- **Une ligne sans `\n` n'est pas finie, c'est tout ce qu'on en sait.** Le
+  collecteur ne termine une ligne qu'une fois la trame écrite : l'absence de `\n`
+  est le seul signal fiable d'une écriture en cours, plus sûr qu'un essai
+  d'analyse (un JSON valide peut manquer de son `\n`, un JSON tronqué peut
+  sembler complet).
+- **Le `\n` du collecteur borne les dégâts à une ligne illisible.** Sans lui,
+  l'attente côté importeur ne suffirait pas : la ligne finirait par être
+  terminée… par la trame suivante, collée à elle.
+- **La règle du mois évite d'attendre pour rien.** Sans elle, la dernière ligne
+  d'un fichier dont le collecteur est mort ne serait jamais examinée, et le
+  bilan ne la signalerait jamais.
+
+**Conséquences.**
+
+- Dans un fichier du **mois en cours**, la dernière ligne d'un collecteur mort
+  n'est ni importée ni signalée tant que le collecteur n'a pas réécrit dans ce
+  fichier (le `\n` ajouté la termine alors). Si le collecteur ne revient pas
+  avant la fin du mois, c'est la règle du fichier complet qui la prend en charge,
+  une heure après minuit UTC. Cela vaut aussi pour une trame **valide** qui
+  n'aurait manqué que de son `\n` : elle arrive alors avec ce retard, sans
+  perte.
+- Un nœud qui n'émet plus n'a de toute façon plus de trame à importer : le
+  retard ne concerne que la toute dernière ligne de chaque fichier.
+- Les horloges du collecteur et de l'importeur doivent être d'accord à l'heure
+  près ; ils tournent sur la même machine ou sur des machines à l'heure NTP.
+- Le fragment coupé reste dans l'archive et reste signalé à l'import comme ligne
+  illisible : c'est voulu, c'est la trace de la coupure.
+- Non vérifié sur le matériel réel : une vraie coupure de courant, et la
+  passerelle réelle. L'arrêt brutal est simulé sur fichier.
+
+**Ce qui la changerait.** Un écrivain qui ne termine pas ses lignes (un autre
+collecteur, un export manuel) : la dernière ligne de ses fichiers resterait en
+attente jusqu'à la fin du mois. Il faudrait alors un autre signal que le `\n`.

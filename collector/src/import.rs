@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Months, NaiveDate, Utc};
 use mysql::prelude::*;
 use mysql::{Conn, Opts, TxOpts};
 
@@ -39,10 +40,11 @@ pub fn executer(o: &Options) -> Result<()> {
     loop {
         let conventions = charger_conventions(&mut conn)?;
         let mut total = Bilan::default();
+        let maintenant = Utc::now();
 
         for fichier in fichiers_archive(&o.data_dir)? {
             let relatif = relatif(&o.data_dir, &fichier);
-            let bilan = importer_fichier(&mut conn, &fichier, &relatif, &conventions)
+            let bilan = importer_fichier(&mut conn, &fichier, &relatif, &conventions, maintenant)
                 .with_context(|| format!("import de {relatif}"))?;
             total.importees += bilan.importees;
             total.ignorees += bilan.ignorees;
@@ -147,14 +149,50 @@ struct Releve {
     derniere: usize,
 }
 
+/// Délai de grâce après la fin d'un mois avant de tenir son fichier pour
+/// complet : un collecteur qui a reçu une trame à 23 h 59 min 59 s peut encore
+/// être en train de l'écrire quelques instants plus tard.
+const GRACE_FIN_DE_MOIS: Duration = Duration::from_secs(3600);
+
+/// Le fichier de ce mois est-il complet, c'est-à-dire que plus personne n'y
+/// écrira ?
+///
+/// Le collecteur choisit le fichier d'après le mois **UTC** de réception
+/// (`Archive::chemin`) : une fois ce mois passé, plus aucune trame ne lui est
+/// destinée, et une dernière ligne sans `\n` n'est plus une trame en cours
+/// d'écriture mais un reste d'arrêt brutal. Le mois se lit dans la clé du
+/// fichier (`AAAA-MM/NODE.ndjson`) ; une clé qu'on ne sait pas lire n'est
+/// jamais tenue pour complète, ce qui est le côté prudent.
+fn fichier_complet(relatif: &str, maintenant: DateTime<Utc>) -> bool {
+    let Some(mois) = relatif.split('/').next() else {
+        return false;
+    };
+    let Ok(debut) = NaiveDate::parse_from_str(&format!("{mois}-01"), "%Y-%m-%d") else {
+        return false;
+    };
+    let Some(fin) = debut
+        .checked_add_months(Months::new(1))
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+    else {
+        return false;
+    };
+    maintenant >= fin.and_utc() + GRACE_FIN_DE_MOIS
+}
+
 /// Les lignes d'un fichier, sans leur terminateur (`\n` ou `\r\n`).
 ///
 /// Sur des octets plutôt que sur un `&str` : une seule ligne non UTF-8 ne doit
 /// pas rendre tout le fichier illisible.
-fn decouper(contenu: &[u8]) -> Vec<&[u8]> {
+///
+/// Une dernière ligne **sans `\n`** n'est rendue que si `complet` : sinon c'est
+/// peut-être une trame que le collecteur est en train d'écrire, et l'examiner
+/// la ferait passer pour illisible puis avancer le repère au-delà. Voir ADR-021.
+fn decouper(contenu: &[u8], complet: bool) -> Vec<&[u8]> {
     let mut lignes: Vec<&[u8]> = contenu.split(|&o| o == b'\n').collect();
-    // Un fichier qui finit par `\n` laisse un morceau vide : ce n'est pas une ligne.
-    if lignes.last().is_some_and(|l| l.is_empty()) {
+    // Un fichier qui finit par `\n` laisse un morceau vide : ce n'est pas une
+    // ligne. Un morceau non vide en dernier, c'est une ligne sans terminateur.
+    let sans_terminateur = lignes.last().is_some_and(|l| !l.is_empty());
+    if lignes.last().is_some_and(|l| l.is_empty()) || (sans_terminateur && !complet) {
         lignes.pop();
     }
     lignes
@@ -179,14 +217,22 @@ fn lire_ligne(brut: &[u8]) -> Result<Option<LigneArchive>, String> {
 /// Lit ce qui suit les `deja` premières lignes. Ne touche ni à la base ni au
 /// fichier : c'est ce qui fait qu'une ligne illisible ne peut ni bloquer les
 /// suivantes ni être modifiée.
-fn analyser(contenu: &[u8], deja: usize) -> Releve {
+///
+/// `complet` dit si le fichier peut encore grandir (voir [`fichier_complet`]) :
+/// tant qu'il le peut, une dernière ligne sans `\n` est laissée pour un
+/// prochain passage et le repère reste avant elle.
+fn analyser(contenu: &[u8], deja: usize, complet: bool) -> Releve {
     let mut r = Releve {
         lues: Vec::new(),
         ignorees: Vec::new(),
         derniere: deja,
     };
 
-    for (i, brut) in decouper(contenu).into_iter().enumerate().skip(deja) {
+    for (i, brut) in decouper(contenu, complet)
+        .into_iter()
+        .enumerate()
+        .skip(deja)
+    {
         let numero = i + 1;
         r.derniere = numero;
         match lire_ligne(brut) {
@@ -214,6 +260,7 @@ fn importer_fichier(
     fichier: &Path,
     relatif: &str,
     conventions: &Conventions,
+    maintenant: DateTime<Utc>,
 ) -> Result<Bilan> {
     let deja: Option<u32> = conn.exec_first(
         "SELECT last_line FROM import_state WHERE source_file = ?",
@@ -222,7 +269,7 @@ fn importer_fichier(
     let deja = deja.unwrap_or(0) as usize;
 
     let contenu = std::fs::read(fichier)?;
-    let releve = analyser(&contenu, deja);
+    let releve = analyser(&contenu, deja, fichier_complet(relatif, maintenant));
     if releve.derniere == deja {
         return Ok(Bilan::default());
     }
@@ -516,7 +563,7 @@ mod tests {
     #[test]
     fn une_ligne_illisible_ne_bloque_pas_les_suivantes() {
         let contenu = format!("{BONNE}\n{{pas du json\n{BONNE}\n{BONNE}\n");
-        let r = analyser(contenu.as_bytes(), 0);
+        let r = analyser(contenu.as_bytes(), 0, true);
 
         assert_eq!(numeros(&r.lues), [1, 3, 4]);
         assert_eq!(r.ignorees.len(), 1);
@@ -529,12 +576,12 @@ mod tests {
     fn le_repere_passe_au_dela_d_une_ligne_illisible_finale() {
         // Sinon le prochain passage la relirait, et la signalerait, à l'infini.
         let contenu = format!("{BONNE}\nillisible\n");
-        let r = analyser(contenu.as_bytes(), 0);
+        let r = analyser(contenu.as_bytes(), 0, true);
 
         assert_eq!(numeros(&r.lues), [1]);
         assert_eq!(r.derniere, 2);
 
-        let suite = analyser(contenu.as_bytes(), r.derniere);
+        let suite = analyser(contenu.as_bytes(), r.derniere, true);
         assert!(suite.lues.is_empty() && suite.ignorees.is_empty());
         assert_eq!(suite.derniere, 2);
     }
@@ -542,7 +589,7 @@ mod tests {
     #[test]
     fn une_ligne_illisible_deja_passee_n_est_plus_signalee() {
         let contenu = format!("illisible\n{BONNE}\nautre illisible\n");
-        let r = analyser(contenu.as_bytes(), 2);
+        let r = analyser(contenu.as_bytes(), 2, true);
 
         assert_eq!(r.ignorees.len(), 1);
         assert_eq!(r.ignorees[0].numero, 3);
@@ -552,7 +599,7 @@ mod tests {
     #[test]
     fn le_numero_signale_est_celui_du_fichier_pas_de_la_reprise() {
         let contenu = format!("{BONNE}\n{BONNE}\n{BONNE}\nillisible\n");
-        let r = analyser(contenu.as_bytes(), 3);
+        let r = analyser(contenu.as_bytes(), 3, true);
         assert_eq!(r.ignorees[0].numero, 4);
     }
 
@@ -563,7 +610,7 @@ mod tests {
         contenu.extend_from_slice(b"\n\xff\xfe pas du texte\n");
         contenu.extend_from_slice(BONNE.as_bytes());
         contenu.push(b'\n');
-        let r = analyser(&contenu, 0);
+        let r = analyser(&contenu, 0, true);
 
         assert_eq!(numeros(&r.lues), [1, 3]);
         assert_eq!(r.ignorees.len(), 1);
@@ -585,7 +632,7 @@ mod tests {
             "null",
         ]
         .join("\n");
-        let r = analyser(contenu.as_bytes(), 0);
+        let r = analyser(contenu.as_bytes(), 0, true);
 
         assert!(r.lues.is_empty());
         assert_eq!(r.ignorees.len(), 5);
@@ -595,7 +642,7 @@ mod tests {
     #[test]
     fn le_bruit_de_demarrage_dans_l_archive_est_illisible_pas_fatal() {
         let contenu = format!("ets Jul 29 2019 12:21:46\n{BONNE}\n");
-        let r = analyser(contenu.as_bytes(), 0);
+        let r = analyser(contenu.as_bytes(), 0, true);
         assert_eq!(numeros(&r.lues), [2]);
         assert_eq!(r.ignorees.len(), 1);
     }
@@ -603,7 +650,7 @@ mod tests {
     #[test]
     fn les_lignes_blanches_ne_sont_ni_lues_ni_signalees() {
         let contenu = format!("\n   \n{BONNE}\n\n");
-        let r = analyser(contenu.as_bytes(), 0);
+        let r = analyser(contenu.as_bytes(), 0, true);
 
         assert_eq!(numeros(&r.lues), [3]);
         assert!(r.ignorees.is_empty());
@@ -611,24 +658,208 @@ mod tests {
     }
 
     #[test]
-    fn les_fins_de_ligne_windows_et_l_absence_de_derniere_fin_de_ligne() {
+    fn les_fins_de_ligne_windows_et_l_absence_de_derniere_fin_de_ligne_dans_un_fichier_complet() {
         let contenu = format!("{BONNE}\r\n{BONNE}");
-        let r = analyser(contenu.as_bytes(), 0);
+        let r = analyser(contenu.as_bytes(), 0, true);
 
         assert_eq!(numeros(&r.lues), [1, 2]);
         assert_eq!(r.derniere, 2);
     }
 
+    // --- Dernière ligne sans terminateur --------------------------------
+
+    #[test]
+    fn une_derniere_ligne_sans_fin_de_ligne_attend_dans_un_fichier_qui_peut_grandir() {
+        // Le collecteur est peut-être en train de l'écrire : l'examiner la
+        // ferait passer pour illisible, et le repère passerait au-delà.
+        let contenu = format!("{BONNE}\n{BONNE}\n{{\"received_at\":\"2026-08");
+        let r = analyser(contenu.as_bytes(), 0, false);
+
+        assert_eq!(numeros(&r.lues), [1, 2]);
+        assert!(r.ignorees.is_empty(), "{:?}", r.ignorees);
+        assert_eq!(
+            r.derniere, 2,
+            "le repère doit rester avant la ligne en cours"
+        );
+    }
+
+    #[test]
+    fn une_trame_entiere_mais_sans_fin_de_ligne_attend_aussi() {
+        // Le JSON est complet, seul le `\n` manque : tant qu'il manque, on ne
+        // sait pas que l'écriture est finie.
+        let contenu = format!("{BONNE}\n{BONNE}");
+        let r = analyser(contenu.as_bytes(), 0, false);
+
+        assert_eq!(numeros(&r.lues), [1]);
+        assert_eq!(r.derniere, 1);
+    }
+
+    #[test]
+    fn la_ligne_en_attente_est_reprise_une_fois_terminee() {
+        let en_cours = format!("{BONNE}\n{BONNE}");
+        let premier = analyser(en_cours.as_bytes(), 0, false);
+        assert_eq!(premier.derniere, 1);
+
+        let termine = format!("{en_cours}\n");
+        let second = analyser(termine.as_bytes(), premier.derniere, false);
+        assert_eq!(numeros(&second.lues), [2]);
+        assert_eq!(second.derniere, 2);
+    }
+
+    #[test]
+    fn un_fragment_termine_par_le_collecteur_est_signale_et_la_trame_suivante_lue() {
+        // Ce que donne un redémarrage : le collecteur ajoute `\n` au fragment,
+        // puis écrit la trame suivante sur sa propre ligne.
+        let fragment = r#"{"received_at":"2026-08-20T12:00:00.000Z","rssi":-9"#;
+        let en_cours = format!("{BONNE}\n{fragment}");
+        let premier = analyser(en_cours.as_bytes(), 0, false);
+        assert_eq!(numeros(&premier.lues), [1]);
+        assert_eq!(premier.derniere, 1);
+
+        let apres = format!("{en_cours}\n{BONNE}\n");
+        let second = analyser(apres.as_bytes(), premier.derniere, false);
+        assert_eq!(numeros(&second.lues), [3]);
+        assert_eq!(second.ignorees.len(), 1);
+        assert_eq!(second.ignorees[0].numero, 2);
+        assert_eq!(second.derniere, 3);
+    }
+
+    #[test]
+    fn un_fichier_complet_examine_sa_derniere_ligne_sans_fin_de_ligne() {
+        // Le mois est passé, l'auteur est mort : la ligne n'arrivera jamais à
+        // son terme. Elle est signalée, et le repère passe au-delà.
+        let contenu = format!("{BONNE}\n{{\"received_at\":\"2026-08");
+        let r = analyser(contenu.as_bytes(), 0, true);
+
+        assert_eq!(numeros(&r.lues), [1]);
+        assert_eq!(r.ignorees.len(), 1);
+        assert_eq!(r.ignorees[0].numero, 2);
+        assert_eq!(r.derniere, 2);
+    }
+
+    #[test]
+    fn un_fichier_qui_finit_par_une_fin_de_ligne_est_lu_en_entier_meme_s_il_peut_grandir() {
+        let contenu = format!("{BONNE}\n{BONNE}\n");
+        let r = analyser(contenu.as_bytes(), 0, false);
+        assert_eq!(numeros(&r.lues), [1, 2]);
+        assert_eq!(r.derniere, 2);
+    }
+
+    #[test]
+    fn un_cr_seul_en_fin_de_fichier_n_est_pas_une_fin_de_ligne() {
+        let contenu = format!("{BONNE}\n{BONNE}\r");
+        let r = analyser(contenu.as_bytes(), 0, false);
+        assert_eq!(numeros(&r.lues), [1]);
+        assert_eq!(r.derniere, 1);
+    }
+
+    #[test]
+    fn un_fichier_sans_aucune_fin_de_ligne_n_avance_pas_tant_qu_il_peut_grandir() {
+        let r = analyser(BONNE.as_bytes(), 0, false);
+        assert!(r.lues.is_empty() && r.ignorees.is_empty());
+        assert_eq!(r.derniere, 0);
+    }
+
+    // --- fichier_complet -------------------------------------------------
+
+    fn a(s: &str) -> DateTime<Utc> {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn le_fichier_du_mois_courant_n_est_pas_complet() {
+        assert!(!fichier_complet(
+            "2026-08/N1.ndjson",
+            a("2026-08-20T12:00:00Z")
+        ));
+        assert!(!fichier_complet(
+            "2026-08/N1.ndjson",
+            a("2026-08-31T23:59:59Z")
+        ));
+    }
+
+    #[test]
+    fn le_fichier_d_un_mois_passe_est_complet_apres_le_delai_de_grace() {
+        // Pile à minuit UTC, un write commencé à 23 h 59 min 59 s peut ne pas
+        // être fini : on attend une heure.
+        assert!(!fichier_complet(
+            "2026-08/N1.ndjson",
+            a("2026-09-01T00:00:00Z")
+        ));
+        assert!(!fichier_complet(
+            "2026-08/N1.ndjson",
+            a("2026-09-01T00:59:59Z")
+        ));
+        assert!(fichier_complet(
+            "2026-08/N1.ndjson",
+            a("2026-09-01T01:00:00Z")
+        ));
+        assert!(fichier_complet(
+            "2026-08/N1.ndjson",
+            a("2027-03-01T00:00:00Z")
+        ));
+    }
+
+    #[test]
+    fn le_mois_se_juge_en_utc_comme_le_collecteur() {
+        // 1er septembre 01 h 30 à Paris (été) = 31 août 23 h 30 UTC : le
+        // collecteur écrit encore dans 2026-08.
+        assert!(!fichier_complet(
+            "2026-08/N1.ndjson",
+            a("2026-08-31T23:30:00Z")
+        ));
+    }
+
+    #[test]
+    fn la_fin_d_annee_passe_a_l_annee_suivante() {
+        assert!(!fichier_complet(
+            "2026-12/N1.ndjson",
+            a("2027-01-01T00:30:00Z")
+        ));
+        assert!(fichier_complet(
+            "2026-12/N1.ndjson",
+            a("2027-01-01T01:00:00Z")
+        ));
+    }
+
+    #[test]
+    fn une_cle_sans_mois_lisible_n_est_jamais_complete() {
+        let tard = a("2030-01-01T00:00:00Z");
+        for cle in [
+            "N1.ndjson",
+            "/ailleurs/N1.ndjson",
+            "n-importe/N1.ndjson",
+            "2026-13/N1.ndjson",
+            "",
+        ] {
+            assert!(!fichier_complet(cle, tard), "{cle}");
+        }
+    }
+
+    #[test]
+    fn le_mois_du_collecteur_et_celui_de_l_importeur_sont_le_meme() {
+        // Le contrat : la clé qu'`Archive::chemin` produit pour un instant est
+        // incomplète à cet instant, et complète quand son mois est passé.
+        let racine = PathBuf::from("data");
+        let archive = crate::collect::Archive::new(racine.clone());
+        let instant = a("2026-08-31T23:59:59Z");
+        let chemin = archive.chemin("N1", instant);
+        let cle = relatif(&racine, &chemin);
+
+        assert!(!fichier_complet(&cle, instant));
+        assert!(fichier_complet(&cle, a("2026-09-01T01:00:00Z")));
+    }
+
     #[test]
     fn un_fichier_plus_court_que_le_repere_ne_fait_pas_reculer_l_avancement() {
-        let r = analyser(format!("{BONNE}\n").as_bytes(), 5);
+        let r = analyser(format!("{BONNE}\n").as_bytes(), 5, true);
         assert!(r.lues.is_empty() && r.ignorees.is_empty());
         assert_eq!(r.derniere, 5);
     }
 
     #[test]
     fn un_fichier_vide_n_avance_pas() {
-        let r = analyser(b"", 0);
+        let r = analyser(b"", 0, true);
         assert_eq!(r.derniere, 0);
         assert!(r.lues.is_empty() && r.ignorees.is_empty());
     }
@@ -640,7 +871,7 @@ mod tests {
         let recu = "2026-08-20T12:00:00.123Z".parse().unwrap();
         let brut = r#"{"rssi":-91,"snr":9.5,"frame":{"node":"NODE-001","seq":182,"battery":4.81,"sensors":{"soil-01":1834,"soil-02":1790}}}"#;
         let (_, ligne) = crate::frame::vers_archive(brut, recu).unwrap();
-        let r = analyser(format!("{ligne}\n").as_bytes(), 0);
+        let r = analyser(format!("{ligne}\n").as_bytes(), 0, true);
 
         assert!(r.ignorees.is_empty());
         let (_, l) = &r.lues[0];
