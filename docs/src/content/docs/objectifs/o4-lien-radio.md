@@ -88,7 +88,10 @@ teste donc seul, sans la passerelle, en regardant défiler le moniteur.
 **La passerelle** reçoit, ajoute le RSSI et le SNR, écrit une ligne. Elle
 n'interprète pas la charge utile — elle l'insère telle quelle dans son
 enveloppe, exactement comme le collecteur recopie sans comprendre. Le jour où
-le nœud ajoute un champ, il traverse intact.
+le nœud ajoute un champ, il traverse intact. Elle refuse seulement ce qui
+casserait sa ligne : une charge utile contenant un octet hors de l'ASCII
+imprimable — un saut de ligne, par exemple — est comptée comme rejetée et
+n'est jamais écrite.
 
 :::tip[Toute la chaîne aval existe déjà, et a déjà tourné]
 La ligne que la passerelle produit n'est pas inventée pour l'occasion :
