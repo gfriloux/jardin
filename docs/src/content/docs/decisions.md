@@ -835,3 +835,106 @@ illisible. Un arrêt brutal coûtait deux trames, dont une valide.
 **Ce qui la changerait.** Un écrivain qui ne termine pas ses lignes (un autre
 collecteur, un export manuel) : la dernière ligne de ses fichiers resterait en
 attente jusqu'à la fin du mois. Il faudrait alors un autre signal que le `\n`.
+
+---
+
+## ADR-022 — Un nœud muet se juge à son propre rythme
+
+**Statut :** ✅ actée · 27 décembre 2026
+
+**Contexte.** Un nœud qui cesse d'émettre — batterie vide, lien coupé, firmware
+bloqué — ne produit aucune erreur : sa courbe s'arrête, et rien ne la distingue
+d'une courbe qu'on n'a pas encore rafraîchie. [O5](/objectifs/o5-chaine-de-donnees/)
+demandait comment le détecter : par un délai fixe, ou par un multiple de la
+période que le nœud annoncerait.
+
+**Ce qui existe.** Le nœud n'annonce pas de période. `11-node-mux` attend, après
+chaque émission, le plus long de deux délais : un plancher de 60 s et l'attente
+légale du rapport cyclique. La trame porte `node`, `seq`, `battery` et les voies,
+rien d'autre. Le tableau de bord, lui, colorait l'âge de la dernière trame à
+900 s et 3600 s : un délai fixe, choisi pour une période d'une minute.
+
+**Décision.** Ni l'un ni l'autre. Un nœud est **muet** quand l'âge de sa dernière
+trame dépasse **cinq fois l'intervalle qu'on lui observe** entre deux trames.
+C'est la vue `v_node_status` qui le dit, avec trois états :
+
+| État | Quand |
+|---|---|
+| `ok` | la dernière trame a moins de cinq intervalles |
+| `muet` | elle en a plus |
+| `inconnu` | le nœud a moins de cinq trames : pas de quoi juger |
+
+L'intervalle habituel est la **médiane** des écarts entre trames consécutives,
+sur les vingt dernières trames du nœud.
+
+**Pourquoi.**
+
+- **Pas de période annoncée.** Il faudrait que le nœud dise ce qu'il compte
+  faire, et que le serveur le croie. Le
+  [principe 1](/projet/principes/#1-le-nœud-mesure-et-envoie-rien-dautre)
+  l'interdit : le nœud mesure et envoie. Et une annonce peut mentir — le
+  rapport cyclique allonge l'attente sans que le plancher change.
+- **Pas de délai fixe.** Il serait juste aujourd'hui, à une trame par minute, et
+  faux à [O6](/objectifs/o6-autonomie/), quand le deep sleep espacera les
+  trames d'un quart d'heure : il faudrait penser à le re-régler, dans le tableau
+  de bord, pour chaque nœud qui n'a pas le même rythme.
+- **L'intervalle est déjà dans les données.** `frame.received_at` le contient.
+  Le calculer à la lecture est le
+  [principe 3](/projet/principes/#3-on-stocke-le-brut-on-calcule-le-dérivé),
+  comme pour la calibration : rien n'est stocké, rien n'est à migrer.
+- **La médiane, parce que les écarts faux sont rares mais énormes.** Une trame
+  perdue double un écart ; une nuit de silence en produit un de plusieurs
+  heures. Une moyenne suivrait : un nœud revenu après un jour d'arrêt aurait un
+  « intervalle habituel » de plus d'une heure et ne serait plus jamais muet. La
+  médiane ne bouge que si la moitié des écarts de la fenêtre sont faux.
+- **Cinq intervalles, parce que perdre des trames est normal en LoRa.** Une ou
+  deux trames manquées ne doivent rien signaler. À cinq, il faut quatre pertes
+  d'affilée pour qu'un nœud vivant passe muet, jusqu'à la trame suivante. Au taux de
+  perte par défaut du simulateur (3 %), cela arrive une fois tous les deux ans à
+  une trame par minute ; à 10 %, une fois par semaine. Le prix : un nœud
+  réellement mort est signalé après cinq minutes aujourd'hui, une heure et quart
+  à quinze minutes de période. Personne n'est réveillé par ce tableau, c'est
+  sans importance.
+- **Vingt trames, pour que la médiane tienne et qu'elle suive.** Dix-neuf
+  écarts : il en faudrait dix de faux pour la tromper, ce qu'un lien à 30 % de
+  perte ne produit que trois fois sur cent. Et vingt minutes de mémoire
+  aujourd'hui, cinq heures à O6 : assez court pour suivre un changement de
+  firmware.
+- **Cinq trames avant de juger.** En dessous, un seul écart doublé pèse trop.
+  `inconnu` dit la vérité : on ne sait pas encore.
+
+**Conséquences.**
+
+- `seq` n'entre pas dans le calcul. Un nœud qui redémarre repart à 0 et reste
+  `ok` : seul compte le temps entre deux réceptions.
+- Le panneau « Nœuds » lit la colonne `state` et la colore : vert, orange pour
+  `inconnu`, rouge pour `muet`. Les seuils fixes de 900 s et 3600 s sur l'âge
+  sont retirés. Le panneau part désormais de la vue et non plus des trames de la
+  période affichée : un nœud muet depuis plus longtemps que la période reste à
+  l'écran, en rouge, au lieu d'en disparaître.
+- Les trois nombres sont dans `stack/mariadb/schema/004-vues.sql`, en tête de la
+  vue. Les changer, c'est modifier ce fichier et le rejouer par `just db-vues` —
+  il ne contient que des `CREATE OR REPLACE`. Le tableau de bord n'en connaît aucun.
+- **Un changement de période se paie une fois.** Quand un nœud passera d'une
+  minute à un quart d'heure, la médiane restera à 60 s jusqu'à ce que dix des
+  dix-neuf écarts soient nouveaux : pendant deux heures et demie, il sera affiché
+  muet entre deux trames. Dans l'autre sens, le seuil est seulement trop large le
+  temps de dix trames.
+- Un nœud déclaré qui n'a jamais émis est listé `inconnu`, sans âge. Un nœud
+  retiré du service (`decommissioned_on`) n'est plus listé : son silence est
+  voulu.
+- L'âge inclut le retard de l'importeur, trente secondes au plus
+  ([ADR-019](#adr-019--limporteur-garde-ses-deux-cadences)) : la vue juge ce qui
+  est en base. Si l'importeur s'arrête, **tous** les nœuds passent muets — c'est
+  le bon signal, même s'il ne dit pas lequel des deux est en panne.
+- La vue s'éprouve sans Grafana : `stack/mariadb/tests/v_node_status.sql` pose
+  des nœuds d'essai à une heure figée, compare, et annule tout. `just db-check`
+  la joue, et la CI avec lui.
+- Ce n'est pas une alerte. Il faut regarder le tableau de bord pour le voir.
+
+**Ce qui la changerait.** Un nœud dont le rythme est irrégulier par construction
+— qui n'émettrait que sur changement de valeur, par exemple : la médiane des
+écarts ne décrirait plus rien, et il faudrait alors que le rythme attendu soit
+déclaré côté serveur, dans le référentiel, jamais dans la trame. Ou le besoin
+d'être prévenu : ce serait une alerte Grafana sur `state`, la question que pose
+[O8](/objectifs/o8-exploitation/).
