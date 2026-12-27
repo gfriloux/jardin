@@ -227,6 +227,7 @@ On n'interroge jamais `measurement` directement.
 | `v_soil_moisture` | idem, plus la valeur calibrée calculée à la volée |
 | `v_current_wiring` | quelle sonde est branchée où, en ce moment |
 | `v_placement_anomalies` | les positions incohérentes avec leur zone |
+| `v_node_status` | par nœud : dernière trame, intervalle habituel, et s'il est `ok`, `muet` ou `inconnu` |
 
 La calibration n'est **jamais écrite** dans les données. La corriger recalcule
 tout l'historique, sans migration — c'est la promesse de

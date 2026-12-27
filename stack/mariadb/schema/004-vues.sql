@@ -135,3 +135,104 @@ JOIN zone z ON z.id = mp.zone_id
 WHERE mp.position IS NOT NULL
   AND mp.valid_to IS NULL
   AND NOT ST_Contains(z.boundary, mp.position);
+
+-- ---------------------------------------------------------------------
+-- L'état de chaque nœud : parle-t-il encore ? Voir ADR-021.
+--
+-- Un nœud est `muet` quand l'âge de sa dernière trame dépasse un
+-- MULTIPLE DE SON PROPRE INTERVALLE D'ÉMISSION, tel qu'on l'observe dans
+-- `frame.received_at`. Ni délai fixe, ni période annoncée : la trame
+-- n'annonce rien, et un délai fixe serait à re-régler le jour où le deep
+-- sleep fera passer la période d'une minute à un quart d'heure.
+--
+-- L'intervalle habituel est la MÉDIANE des écarts entre trames
+-- consécutives, sur les 20 dernières trames du nœud. La médiane, pas la
+-- moyenne : une trame perdue double un écart, un silence d'une nuit en
+-- produit un énorme, et ni l'un ni l'autre ne doit déplacer la mesure.
+-- Il faudrait que la moitié des écarts de la fenêtre soient faux pour
+-- qu'elle bouge.
+--
+-- `seq` n'intervient pas : seul compte le temps entre deux réceptions.
+-- Un nœud qui redémarre et repart à 0 reste donc `ok`.
+--
+-- Trois états :
+--   ok       la dernière trame est assez récente ;
+--   muet     son âge dépasse le seuil ;
+--   inconnu  moins de `min_frames` trames : pas de quoi juger. C'est
+--            aussi l'état d'un nœud déclaré qui n'a jamais émis, dont
+--            `last_frame_at` est alors NULL.
+--
+-- Les trois réglages :
+--   silence_multiple  dans `reglage`, ci-dessous ;
+--   min_frames        dans `reglage`, ci-dessous ;
+--   la fenêtre        le `OFFSET 19` de `borne` : la 20e trame la plus
+--                     récente. MariaDB n'accepte qu'un littéral à cet
+--                     endroit, d'où sa place à part.
+-- Les changer, c'est modifier ce fichier et le rejouer sur la base — il
+-- ne contient que des CREATE OR REPLACE. Le tableau de bord lit `state`
+-- et ne connaît aucun de ces nombres.
+--
+-- Tout est en UTC, comme `received_at` : d'où UTC_TIMESTAMP() et pas
+-- NOW(), qui suivrait le fuseau du serveur.
+--
+-- Un nœud retiré du service (`decommissioned_on` passé) n'est pas listé :
+-- son silence est voulu.
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE VIEW v_node_status AS
+WITH
+reglage AS (
+  SELECT 5 AS silence_multiple,
+         5 AS min_frames
+),
+-- Par nœud, l'instant de sa 20e trame la plus récente : c'est le début de
+-- la fenêtre. NULL s'il en a moins de 20, et on les prend alors toutes.
+-- L'index (node_id, received_at) y répond sans parcourir l'historique.
+borne AS (
+  SELECT n.id AS node_id,
+         (SELECT f.received_at
+            FROM frame f
+           WHERE f.node_id = n.id
+           ORDER BY f.received_at DESC
+           LIMIT 1 OFFSET 19) AS window_start
+    FROM node n
+),
+recent AS (
+  SELECT f.node_id,
+         f.received_at,
+         LAG(f.received_at) OVER (PARTITION BY f.node_id
+                                  ORDER BY f.received_at, f.id) AS previous_at
+    FROM frame f
+    JOIN borne b ON b.node_id = f.node_id
+   WHERE b.window_start IS NULL OR f.received_at >= b.window_start
+),
+-- MEDIAN n'existe qu'en fonction de fenêtre : elle rend la même valeur sur
+-- chaque ligne du nœud, et DISTINCT n'en garde qu'une. La première trame de
+-- la fenêtre n'a pas de précédente, son écart est NULL et MEDIAN l'ignore.
+rythme AS (
+  SELECT DISTINCT
+         r.node_id,
+         COUNT(*)           OVER (PARTITION BY r.node_id) AS frames_considered,
+         MAX(r.received_at) OVER (PARTITION BY r.node_id) AS last_frame_at,
+         MEDIAN(TIMESTAMPDIFF(MICROSECOND, r.previous_at, r.received_at) / 1e6)
+                            OVER (PARTITION BY r.node_id) AS typical_interval_s
+    FROM recent r
+)
+SELECT
+  n.id                                                  AS node_id,
+  n.uid                                                 AS node_uid,
+  y.last_frame_at,
+  TIMESTAMPDIFF(SECOND, y.last_frame_at, UTC_TIMESTAMP()) AS age_s,
+  COALESCE(y.frames_considered, 0)                      AS frames_considered,
+  ROUND(y.typical_interval_s, 1)                        AS typical_interval_s,
+  ROUND(g.silence_multiple * y.typical_interval_s)      AS silence_threshold_s,
+  CASE
+    WHEN COALESCE(y.frames_considered, 0) < g.min_frames THEN 'inconnu'
+    WHEN TIMESTAMPDIFF(SECOND, y.last_frame_at, UTC_TIMESTAMP())
+         > g.silence_multiple * y.typical_interval_s     THEN 'muet'
+    ELSE 'ok'
+  END                                                   AS state
+FROM node n
+CROSS JOIN reglage g
+LEFT JOIN rythme y ON y.node_id = n.id
+WHERE n.decommissioned_on IS NULL
+   OR n.decommissioned_on > UTC_DATE();

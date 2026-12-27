@@ -29,7 +29,7 @@
     {
       "type": "table",
       "title": "Nœuds",
-      "description": "Une ligne par carte LoRa. « Dernière trame » est l'âge de la plus récente : au-delà de deux périodes d'émission, le nœud est muet. La perte est estimée par les trous dans le compteur de séquence ; les redémarrages, où seq repart à 0, sont exclus du calcul.",
+      "description": "Une ligne par carte LoRa déclarée ou entendue. « Etat » vient de la vue v_node_status : un nœud est muet quand l'âge de sa dernière trame dépasse « Seuil muet », soit cinq fois l'intervalle qu'on lui observe entre deux trames ; « inconnu » tant qu'il a moins de cinq trames. Ces réglages sont dans la vue, pas ici (ADR-021). L'état ne dépend pas de la période affichée ; les colonnes suivantes, si. La perte est estimée par les trous dans le compteur de séquence ; les redémarrages, où seq repart à 0, sont exclus du calcul.",
       "datasource": {
         "type": "mysql",
         "uid": "jardin"
@@ -50,12 +50,30 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Derniere trame"
+              "options": "Etat"
             },
             "properties": [
               {
-                "id": "unit",
-                "value": "s"
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ok": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "inconnu": {
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "muet": {
+                        "color": "red",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
               },
               {
                 "id": "custom.cellOptions",
@@ -63,26 +81,30 @@
                   "type": "color-background",
                   "mode": "gradient"
                 }
-              },
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Derniere trame"
+            },
+            "properties": [
               {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "orange",
-                      "value": 900
-                    },
-                    {
-                      "color": "red",
-                      "value": 3600
-                    }
-                  ]
-                }
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Seuil muet"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
               }
             ]
           },
@@ -163,7 +185,7 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH ecarts AS (\n  SELECT f.node_id, f.seq,\n         LAG(f.seq) OVER (PARTITION BY f.node_id ORDER BY f.received_at) AS prec\n    FROM frame f\n   WHERE $__timeFilter(f.received_at)\n)\nSELECT\n  n.uid                                                        AS 'Noeud',\n  TIMESTAMPDIFF(SECOND, MAX(f.received_at), UTC_TIMESTAMP())   AS 'Derniere trame',\n  COUNT(*)                                                     AS 'Trames',\n  (SELECT ROUND(100 * SUM(GREATEST(CAST(e.seq AS SIGNED) - CAST(e.prec AS SIGNED) - 1, 0))\n                    / (COUNT(*) + SUM(GREATEST(CAST(e.seq AS SIGNED) - CAST(e.prec AS SIGNED) - 1, 0))), 1)\n     FROM ecarts e\n    WHERE e.node_id = n.id AND e.prec IS NOT NULL AND e.seq >= e.prec) AS 'Perte',\n  ROUND(AVG(f.rssi_dbm))                                       AS 'RSSI moyen',\n  ROUND(AVG(f.snr_db), 1)                                      AS 'SNR moyen',\n  (SELECT ROUND(m.value, 2)\n     FROM measurement m JOIN frame f2 ON f2.id = m.frame_id\n    WHERE f2.node_id = n.id AND m.measurement_type = 'voltage'\n    ORDER BY f2.received_at DESC LIMIT 1)                      AS 'Batterie'\nFROM frame f\nJOIN node n ON n.id = f.node_id\nWHERE $__timeFilter(f.received_at)\nGROUP BY n.id, n.uid\nORDER BY n.uid",
+          "rawSql": "WITH ecarts AS (\n  SELECT f.node_id, f.seq,\n         LAG(f.seq) OVER (PARTITION BY f.node_id ORDER BY f.received_at) AS prec\n    FROM frame f\n   WHERE $__timeFilter(f.received_at)\n),\nperiode AS (\n  SELECT f.node_id,\n         COUNT(*)                AS trames,\n         ROUND(AVG(f.rssi_dbm))  AS rssi,\n         ROUND(AVG(f.snr_db), 1) AS snr\n    FROM frame f\n   WHERE $__timeFilter(f.received_at)\n   GROUP BY f.node_id\n)\nSELECT\n  s.node_uid                                                   AS 'Noeud',\n  s.state                                                      AS 'Etat',\n  s.age_s                                                      AS 'Derniere trame',\n  s.silence_threshold_s                                        AS 'Seuil muet',\n  COALESCE(p.trames, 0)                                        AS 'Trames',\n  (SELECT ROUND(100 * SUM(GREATEST(CAST(e.seq AS SIGNED) - CAST(e.prec AS SIGNED) - 1, 0))\n                    / (COUNT(*) + SUM(GREATEST(CAST(e.seq AS SIGNED) - CAST(e.prec AS SIGNED) - 1, 0))), 1)\n     FROM ecarts e\n    WHERE e.node_id = s.node_id AND e.prec IS NOT NULL AND e.seq >= e.prec) AS 'Perte',\n  p.rssi                                                       AS 'RSSI moyen',\n  p.snr                                                        AS 'SNR moyen',\n  (SELECT ROUND(m.value, 2)\n     FROM measurement m JOIN frame f2 ON f2.id = m.frame_id\n    WHERE f2.node_id = s.node_id AND m.measurement_type = 'voltage'\n    ORDER BY f2.received_at DESC LIMIT 1)                      AS 'Batterie'\nFROM v_node_status s\nLEFT JOIN periode p ON p.node_id = s.node_id\nORDER BY s.node_uid",
           "editorMode": "code"
         }
       ]

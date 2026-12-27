@@ -218,7 +218,7 @@ Six panneaux, chacun répondant à la question d'un objectif :
 
 | Panneau | Ce qu'il sert à voir |
 |---|---|
-| **Nœuds** | âge de la dernière trame, taux de perte, RSSI, batterie. Une ligne par carte |
+| **Nœuds** | état (`ok`, `muet`, `inconnu`), âge de la dernière trame, taux de perte, RSSI, batterie. Une ligne par carte |
 | **Valeur brute d'ADC** | ce qui est réellement stocké. La valeur **descend** quand l'humidité monte |
 | **Humidité calibrée** | la même chose interprétée. Reste vide tant que [O3](/objectifs/o3-calibration/) n'a pas produit de calibration |
 | **Écart entre sondes de même profondeur** | la question de O3 : ce qui reste après regroupement par profondeur est la dispersion propre des sondes |
@@ -227,6 +227,11 @@ Six panneaux, chacun répondant à la question d'un objectif :
 
 Le taux de perte est estimé par les trous dans le compteur de séquence, **en
 excluant les redémarrages** — un `seq` qui repart à 0 n'est pas une perte.
+
+L'état, lui, ne regarde pas `seq` : un nœud est muet quand sa dernière trame a
+plus de cinq fois l'intervalle qu'on lui observe d'habitude. Le calcul est dans
+la vue `v_node_status`, pas dans le panneau — voir
+[ADR-021](/decisions/#adr-021--un-nœud-muet-se-juge-à-son-propre-rythme).
 
 :::caution[Le fuseau horaire, piège silencieux]
 Le collecteur horodate en UTC et les colonnes `DATETIME` ne portent pas de
@@ -289,8 +294,11 @@ Conséquence assumée pendant le POC : pas de mesures quand le poste est éteint
   Les deux : un passage unique, ou `--follow` toutes les `--interval` secondes,
   et la stack utilise `--follow`. Voir
   [ADR-019](/decisions/#adr-019--limporteur-garde-ses-deux-cadences).
-- Comment détecter proprement qu'un nœud est muet — un délai fixe, ou un
-  multiple de sa période d'émission annoncée ?
+- ~~Comment détecter proprement qu'un nœud est muet — un délai fixe, ou un
+  multiple de sa période d'émission annoncée ?~~ Ni l'un ni l'autre : un
+  multiple de l'intervalle qu'on lui **observe**, calculé à la lecture par la vue
+  `v_node_status`. Voir
+  [ADR-021](/decisions/#adr-021--un-nœud-muet-se-juge-à-son-propre-rythme).
 - ~~Que fait l'importeur d'une ligne d'archive illisible : il l'ignore et
   poursuit, ou il s'arrête ?~~ Il la signale, la compte, avance son repère et
   poursuit. Voir
