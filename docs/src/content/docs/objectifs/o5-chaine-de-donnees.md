@@ -231,7 +231,7 @@ excluant les redémarrages** — un `seq` qui repart à 0 n'est pas une perte.
 L'état, lui, ne regarde pas `seq` : un nœud est muet quand sa dernière trame a
 plus de cinq fois l'intervalle qu'on lui observe d'habitude. Le calcul est dans
 la vue `v_node_status`, pas dans le panneau — voir
-[ADR-021](/decisions/#adr-021--un-nœud-muet-se-juge-à-son-propre-rythme).
+[ADR-022](/decisions/#adr-022--un-nœud-muet-se-juge-à-son-propre-rythme).
 
 :::caution[Le fuseau horaire, piège silencieux]
 Le collecteur horodate en UTC et les colonnes `DATETIME` ne portent pas de
@@ -298,7 +298,7 @@ Conséquence assumée pendant le POC : pas de mesures quand le poste est éteint
   multiple de sa période d'émission annoncée ?~~ Ni l'un ni l'autre : un
   multiple de l'intervalle qu'on lui **observe**, calculé à la lecture par la vue
   `v_node_status`. Voir
-  [ADR-021](/decisions/#adr-021--un-nœud-muet-se-juge-à-son-propre-rythme).
+  [ADR-022](/decisions/#adr-022--un-nœud-muet-se-juge-à-son-propre-rythme).
 - ~~Que fait l'importeur d'une ligne d'archive illisible : il l'ignore et
   poursuit, ou il s'arrête ?~~ Il la signale, la compte, avance son repère et
   poursuit. Voir

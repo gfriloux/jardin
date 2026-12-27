@@ -29,7 +29,7 @@
     {
       "type": "table",
       "title": "Nœuds",
-      "description": "Une ligne par carte LoRa déclarée ou entendue. « Etat » vient de la vue v_node_status : un nœud est muet quand l'âge de sa dernière trame dépasse « Seuil muet », soit cinq fois l'intervalle qu'on lui observe entre deux trames ; « inconnu » tant qu'il a moins de cinq trames. Ces réglages sont dans la vue, pas ici (ADR-021). L'état ne dépend pas de la période affichée ; les colonnes suivantes, si. La perte est estimée par les trous dans le compteur de séquence ; les redémarrages, où seq repart à 0, sont exclus du calcul.",
+      "description": "Une ligne par carte LoRa déclarée ou entendue. « Etat » vient de la vue v_node_status : un nœud est muet quand l'âge de sa dernière trame dépasse « Seuil muet », soit cinq fois l'intervalle qu'on lui observe entre deux trames ; « inconnu » tant qu'il a moins de cinq trames. Ces réglages sont dans la vue, pas ici (ADR-022). L'état ne dépend pas de la période affichée ; les colonnes suivantes, si. La perte est estimée par les trous dans le compteur de séquence ; les redémarrages, où seq repart à 0, sont exclus du calcul.",
       "datasource": {
         "type": "mysql",
         "uid": "jardin"

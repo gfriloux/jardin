@@ -1,5 +1,5 @@
 -- =====================================================================
---  Jardin — épreuve de v_node_status (ADR-021)
+--  Jardin — épreuve de v_node_status (ADR-022)
 --
 --  À jouer sur une base où stack/mariadb/schema/*.sql vient d'être
 --  chargé :

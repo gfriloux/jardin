@@ -407,16 +407,18 @@ db:
 db-wiring:
     cd stack && docker compose exec -T mariadb mariadb -ujardin -p"$(grep '^MARIADB_PASSWORD=' .env | cut -d= -f2-)" jardin --table -e 'SELECT * FROM v_current_wiring'
 
-# Rejoue les vues sur la base en service. Les fichiers de schéma ne sont joués
-# qu'à la création du volume : c'est ce qui applique une vue ajoutée ou modifiée
-# à une base déjà en place. Sans risque, 004-vues.sql ne contient que des
-# CREATE OR REPLACE VIEW.
+# Les fichiers de schéma ne sont joués qu'à la création du volume : c'est cette
+# recette qui applique une vue ajoutée ou modifiée à une base déjà en place.
+# Sans risque, 004-vues.sql ne contient que des CREATE OR REPLACE VIEW.
+#
+# Rejoue les vues sur la base en service.
 db-vues:
     cd stack && docker compose exec -T mariadb mariadb -ujardin -p"$(grep '^MARIADB_PASSWORD=' .env | cut -d= -f2-)" jardin < mariadb/schema/004-vues.sql && echo "vues rejouées"
 
-# Charge le schéma de zéro et joue les épreuves SQL, sur un MariaDB jetable.
 # Sans Docker : le serveur vient du dev shell, vit dans un répertoire
 # temporaire et n'écoute que sur un socket local.
+#
+# Charge le schéma de zéro et joue les épreuves SQL, sur un MariaDB jetable.
 db-check:
     #!/usr/bin/env bash
     set -euo pipefail

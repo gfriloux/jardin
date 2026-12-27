@@ -137,7 +137,7 @@ WHERE mp.position IS NOT NULL
   AND NOT ST_Contains(z.boundary, mp.position);
 
 -- ---------------------------------------------------------------------
--- L'état de chaque nœud : parle-t-il encore ? Voir ADR-021.
+-- L'état de chaque nœud : parle-t-il encore ? Voir ADR-022.
 --
 -- Un nœud est `muet` quand l'âge de sa dernière trame dépasse un
 -- MULTIPLE DE SON PROPRE INTERVALLE D'ÉMISSION, tel qu'on l'observe dans

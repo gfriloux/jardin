@@ -838,7 +838,7 @@ attente jusqu'à la fin du mois. Il faudrait alors un autre signal que le `\n`.
 
 ---
 
-## ADR-021 — Un nœud muet se juge à son propre rythme
+## ADR-022 — Un nœud muet se juge à son propre rythme
 
 **Statut :** ✅ actée · 27 décembre 2026
 
