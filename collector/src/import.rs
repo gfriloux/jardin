@@ -69,8 +69,14 @@ fn charger_conventions(conn: &mut Conn) -> Result<Conventions> {
         "SELECT prefix, measurement_type, unit FROM channel_convention",
         |(p, t, u)| (p, t, u),
     )?;
-    c.sort_by_key(|(p, _, _)| std::cmp::Reverse(p.len()));
+    trier_conventions(&mut c);
     Ok(c)
+}
+
+/// `resoudre` prend la première correspondance : l'ordre est donc ce qui fait
+/// gagner le préfixe le plus spécifique.
+fn trier_conventions(c: &mut Conventions) {
+    c.sort_by_key(|(p, _, _)| std::cmp::Reverse(p.len()));
 }
 
 fn resoudre<'a>(conventions: &'a Conventions, canal: &str) -> Option<(&'a str, &'a str)> {
@@ -238,4 +244,179 @@ fn id_du_noeud<C: Queryable>(conn: &mut C, uid: &str) -> Result<u32> {
     )?;
     conn.exec_first("SELECT id FROM node WHERE uid = ?", (uid,))?
         .context("nœud introuvable après insertion")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::Temporaire;
+
+    fn convention(prefixe: &str, type_mesure: &str, unite: &str) -> (String, String, String) {
+        (prefixe.into(), type_mesure.into(), unite.into())
+    }
+
+    /// Les trois conventions du schéma, dans un ordre volontairement défavorable.
+    fn conventions() -> Conventions {
+        let mut c = vec![
+            convention("soil-", "soil_moisture", "raw"),
+            convention("battery", "voltage", "V"),
+            convention("soiltemp-", "soil_temperature", "degC"),
+        ];
+        trier_conventions(&mut c);
+        c
+    }
+
+    // --- resoudre -------------------------------------------------------
+
+    #[test]
+    fn resoudre_une_voie_par_son_prefixe() {
+        assert_eq!(
+            resoudre(&conventions(), "soil-01"),
+            Some(("soil_moisture", "raw"))
+        );
+    }
+
+    #[test]
+    fn resoudre_le_nom_exact() {
+        assert_eq!(resoudre(&conventions(), "battery"), Some(("voltage", "V")));
+    }
+
+    #[test]
+    fn resoudre_le_prefixe_le_plus_long_l_emporte() {
+        // Le piège est un préfixe nu `soil`, qui avalerait `soiltemp-` s'il
+        // passait en premier.
+        let mut c = vec![
+            convention("soil", "soil_moisture", "raw"),
+            convention("soiltemp-", "soil_temperature", "degC"),
+        ];
+        trier_conventions(&mut c);
+        assert_eq!(
+            resoudre(&c, "soiltemp-01"),
+            Some(("soil_temperature", "degC"))
+        );
+        assert_eq!(resoudre(&c, "soil-01"), Some(("soil_moisture", "raw")));
+    }
+
+    #[test]
+    fn resoudre_ne_depend_pas_de_l_ordre_d_arrivee_des_conventions() {
+        let a = vec![
+            convention("soil", "soil_moisture", "raw"),
+            convention("soiltemp-", "soil_temperature", "degC"),
+        ];
+        let b = vec![a[1].clone(), a[0].clone()];
+        for mut c in [a, b] {
+            trier_conventions(&mut c);
+            assert_eq!(
+                resoudre(&c, "soiltemp-02"),
+                Some(("soil_temperature", "degC"))
+            );
+        }
+    }
+
+    #[test]
+    fn trier_conventions_range_du_plus_long_au_plus_court() {
+        let mut c = vec![
+            convention("a", "t", "u"),
+            convention("abcd", "t", "u"),
+            convention("abc", "t", "u"),
+        ];
+        trier_conventions(&mut c);
+        let longueurs: Vec<usize> = c.iter().map(|(p, _, _)| p.len()).collect();
+        assert_eq!(longueurs, [4, 3, 1]);
+    }
+
+    #[test]
+    fn resoudre_une_voie_inconnue_rend_none() {
+        // L'appelant s'en sert pour signaler « voie inconnue » et passer à la
+        // suivante, sans perdre le reste de la trame.
+        assert_eq!(resoudre(&conventions(), "humidity-01"), None);
+        assert_eq!(resoudre(&conventions(), ""), None);
+        assert_eq!(resoudre(&Vec::new(), "soil-01"), None);
+    }
+
+    #[test]
+    fn resoudre_est_sensible_a_la_casse() {
+        assert_eq!(resoudre(&conventions(), "SOIL-01"), None);
+    }
+
+    // --- relatif --------------------------------------------------------
+
+    #[test]
+    fn relatif_donne_la_cle_stable_de_import_state() {
+        let r = relatif(
+            Path::new("/data"),
+            Path::new("/data/2026-08/NODE-001.ndjson"),
+        );
+        assert_eq!(r, "2026-08/NODE-001.ndjson");
+    }
+
+    #[test]
+    fn relatif_ne_depend_pas_de_la_racine() {
+        // Déplacer l'archive (hôte -> conteneur) ne doit pas faire croire à
+        // l'importeur que tout est nouveau : la clé exclut la racine.
+        let a = relatif(
+            Path::new("stack/data"),
+            Path::new("stack/data/2026-08/N1.ndjson"),
+        );
+        let b = relatif(Path::new("/data"), Path::new("/data/2026-08/N1.ndjson"));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn relatif_hors_de_la_racine_garde_le_chemin_entier() {
+        let r = relatif(Path::new("/data"), Path::new("/ailleurs/N1.ndjson"));
+        assert_eq!(r, "/ailleurs/N1.ndjson");
+    }
+
+    // --- fichiers_archive -----------------------------------------------
+
+    #[test]
+    fn fichiers_archive_sans_racine_rend_une_liste_vide() {
+        let t = Temporaire::nouveau("absent");
+        assert!(fichiers_archive(&t.chemin().join("nexiste-pas"))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn fichiers_archive_parcourt_les_mois_dans_l_ordre() {
+        let t = Temporaire::nouveau("parcours");
+        for f in [
+            "2026-09/N1.ndjson",
+            "2026-08/N2.ndjson",
+            "2026-08/N1.ndjson",
+            "2026-12/N1.ndjson",
+        ] {
+            let p = t.chemin().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        let trouves: Vec<String> = fichiers_archive(t.chemin())
+            .unwrap()
+            .iter()
+            .map(|f| relatif(t.chemin(), f))
+            .collect();
+        assert_eq!(
+            trouves,
+            [
+                "2026-08/N1.ndjson",
+                "2026-08/N2.ndjson",
+                "2026-09/N1.ndjson",
+                "2026-12/N1.ndjson"
+            ]
+        );
+    }
+
+    #[test]
+    fn fichiers_archive_ignore_ce_qui_n_est_pas_une_archive() {
+        let t = Temporaire::nouveau("intrus");
+        std::fs::create_dir_all(t.chemin().join("2026-08")).unwrap();
+        std::fs::write(t.chemin().join("2026-08/N1.ndjson"), "").unwrap();
+        std::fs::write(t.chemin().join("2026-08/notes.txt"), "").unwrap();
+        std::fs::write(t.chemin().join("N9.ndjson"), "").unwrap(); // hors d'un dossier de mois
+
+        let trouves = fichiers_archive(t.chemin()).unwrap();
+        assert_eq!(trouves.len(), 1);
+        assert!(trouves[0].ends_with("2026-08/N1.ndjson"));
+    }
 }
