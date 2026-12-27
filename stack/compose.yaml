@@ -48,7 +48,11 @@ services:
       mariadb:
         condition: service_healthy
     ports:
-      - "3000:3000"
+      # Boucle locale seulement, comme la base : un tableau de bord gardé par
+      # un seul mot de passe n'a pas à répondre à tout le réseau local.
+      # C'est cette ligne qu'on change le jour où la stack tourne sur une
+      # autre machine que celle du navigateur. Voir stack/README.md.
+      - "127.0.0.1:3000:3000"
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?definir GRAFANA_ADMIN_PASSWORD dans stack/.env}
       GF_USERS_ALLOW_SIGN_UP: "false"
