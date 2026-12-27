@@ -603,3 +603,164 @@ pluviomètre, une sonde de température, un débitmètre — dont l'exemplaire c
 parce qu'ils se réparent, se réétalonnent ou se garantissent. Le modèle actuel
 ne l'interdit pas : il faudrait alors réintroduire une identité d'objet, mais
 seulement pour ces capteurs-là, et pour une raison qu'on saurait nommer.
+
+---
+
+## ADR-018 — L'importeur saute une ligne illisible et continue
+
+**Statut :** ✅ actée · 27 décembre 2026
+
+**Contexte.** L'archive est un fichier texte, une trame par ligne, que le
+collecteur complète et que personne ne réécrit. L'importeur la relit pour
+alimenter MariaDB. La question était de savoir ce qu'il fait quand une ligne
+n'est pas une trame : du JSON tronqué par une coupure de courant, un octet qui
+n'est pas de l'UTF-8, un champ que le firmware aurait changé de type. Il pouvait
+la sauter, ou s'arrêter.
+
+**Décision.** L'importeur **saute** la ligne et poursuit. Pour chaque ligne
+illisible :
+
+- il l'écrit sur la sortie d'erreur : fichier, numéro de ligne, raison
+  (`2026-08/NODE-001.ndjson:2 ignorée (…)`) ;
+- il la compte, et le bilan du passage le dit
+  (`3 trames importées, 2 lignes illisibles ignorées`) ;
+- il **avance le repère** de `import_state` au-delà d'elle ;
+- il ne lit l'archive qu'en lecture : la ligne reste telle quelle dans le
+  fichier.
+
+Les lignes blanches, elles, sont passées sans bruit.
+
+**Pourquoi.**
+
+- **L'archive ne se réécrit jamais.** Une ligne illisible aujourd'hui le sera
+  encore demain : s'arrêter dessus ne l'améliore pas, ça fige tout ce qui la
+  suit. Une seule ligne abîmée empêcherait chaque mesure suivante de ce fichier
+  d'arriver dans Grafana, et le nœud continuerait d'émettre sans que rien ne le
+  dise ailleurs que dans un journal.
+- **Sauter ne perd rien.** La ligne est dans l'archive, source de vérité. Le
+  repère avance pour ne pas la signaler à chaque passage, mais l'unicité de
+  `(source_file, source_line)` et `--rejouer` suffisent à la reprendre : si le
+  défaut était dans l'analyse (un champ que l'importeur ne connaissait pas
+  encore), on corrige l'analyse, on rejoue, et seules les lignes qui manquaient
+  entrent — les autres sont déjà connues et ignorées.
+- **C'est la même attitude que le collecteur.** Lui aussi note le bruit de
+  démarrage et continue. Une chaîne qui se bloque sur un octet défectueux
+  contredit [O5](/objectifs/o5-chaine-de-donnees/).
+
+**Conséquences.**
+
+- Ce qui existait déjà : le saut, le message et l'avancement du repère. Ce que
+  cette décision ajoute : le **comptage**, et le cas d'une ligne qui n'est pas
+  de l'UTF-8 — l'importeur lisait le fichier entier comme du texte, donc un seul
+  octet invalide faisait échouer tout le fichier, et avec `--follow` arrêtait le
+  processus à chaque redémarrage. Il lit désormais des octets et juge chaque
+  ligne séparément.
+- La lecture d'une ligne est une fonction pure, sans base : elle se teste sans
+  MariaDB.
+- Un défaut de l'analyse se paie en silence **entre deux relectures** : les
+  lignes sautées ne reviennent que par `--rejouer`. Le bilan chiffré sur la
+  sortie d'erreur est ce qui permet de le remarquer ; il n'y a pas d'alerte
+  dessus.
+- Une ligne finale qui serait coupée **pendant** qu'on la lit serait sautée, et
+  le repère passerait au-delà. Le collecteur écrit chaque trame sur sa ligne et
+  la vide aussitôt, ce qui rend le cas improbable ; il reste
+  rattrapable par `--rejouer`.
+
+**Ce qui la changerait.** Des lignes illisibles qui deviendraient fréquentes :
+elles ne seraient plus un accident mais le symptôme d'un défaut en amont, et
+mériteraient une alerte plutôt qu'une ligne de journal.
+
+---
+
+## ADR-019 — L'importeur garde ses deux cadences
+
+**Statut :** ✅ actée · 27 décembre 2026
+
+**Contexte.** L'importeur doit-il tourner en continu, ou par lot périodique ?
+Le code offre déjà les deux, et la question était de savoir s'il fallait en
+retirer un.
+
+**Ce qui existe.** Sans option, `import` fait **un passage** : il lit tout ce que
+l'archive a de neuf, l'écrit, et se termine. Avec `--follow`, il refait un
+passage toutes les `--interval` secondes (30 par défaut) sans se terminer.
+`stack/compose.yaml` lance l'importeur en `import --follow`, avec
+`restart: unless-stopped`. `just col-import` lance un passage depuis le poste.
+
+**Décision.** On garde les deux. Le déploiement utilise `--follow`.
+
+**Pourquoi.**
+
+- **Les deux usages sont réels.** Le passage unique sert à reconstruire — après
+  `db-reset`, avec `--rejouer`, ou dans un test — et à n'importe quel
+  ordonnanceur extérieur (cron, minuterie systemd) pour qui voudrait le lot
+  périodique, sans rien changer au binaire. Le mode continu est ce que la stack
+  utilise : une mesure arrive dans Grafana au plus une trentaine de secondes
+  après avoir été archivée, sans rien d'autre à configurer.
+- **Le surcoût est nul.** Le mode continu n'est qu'une boucle autour du passage
+  unique : il n'y a pas deux chemins de code à tenir.
+
+**Conséquences.**
+
+- Chaque passage relit les fichiers d'archive en entier et ne retient que les
+  lignes au-delà du repère. À quelques trames par minute, cela reste
+  négligeable ; ce n'est pas fait pour des fichiers de plusieurs centaines de
+  mégaoctets.
+- Les conventions de voies (`channel_convention`) sont rechargées à chaque
+  passage : ajouter un préfixe se prend en compte sans redémarrer.
+- Une erreur de base de données **arrête** le processus, même avec `--follow`.
+  C'est Compose qui le relance. Une ligne illisible, elle, n'arrête rien (voir
+  [ADR-018](#adr-018--limporteur-saute-une-ligne-illisible-et-continue)).
+
+**Ce qui la changerait.** Une latence de trente secondes trop longue pour
+[O9](/objectifs/o9-irrigation/), ou une archive assez grosse pour que la
+relecture complète pèse : on lirait alors à partir de la position dans le
+fichier plutôt que de le reprendre en entier.
+
+---
+
+## ADR-020 — Le tableau de bord est provisionné par fichier
+
+**Statut :** ✅ actée · 27 décembre 2026
+
+**Contexte.** Grafana permet de construire un tableau de bord à la main puis de
+l'exporter, ou de le décrire dans un fichier que Grafana charge au démarrage. La
+question était laquelle des deux démarches le projet suit.
+
+**Ce qui existe.** Le tableau de bord vit dans
+`stack/grafana/provisioning/dashboards/vue-ensemble.json`, chargé par un
+fournisseur de type `file` (`provider.yaml`) avec `allowUiUpdates: false` et
+`disableDeletion: true`. La source de données est provisionnée de la même façon
+(`datasources/mariadb.yaml`, `editable: false`). Le dossier est monté en lecture
+seule dans le conteneur.
+
+**Décision.** Le fichier fait foi. On ne construit pas le tableau de bord dans
+l'interface pour l'exporter ensuite.
+
+**Pourquoi.**
+
+- **La stack se reconstruit de zéro.** C'est la même exigence que pour la base
+  ([ADR-012](#adr-012--larchive-ndjson-est-le-bus-mqtt-sort-du-chemin-principal)) :
+  un `docker compose up` sur une machine neuve donne le même tableau de bord, sans
+  rien cliquer. Un tableau de bord seulement présent dans le volume de Grafana
+  disparaît avec lui.
+- **Il se relit et se versionne.** Un changement de panneau est un diff dans un
+  commit, avec son message.
+- **Le piège du fuseau est écrit au même endroit.** La source de données annonce
+  `timezone: UTC` dans un fichier commenté, au lieu d'un réglage caché dans une
+  interface.
+
+**Conséquences.**
+
+- L'interface ne peut pas enregistrer une modification : pour expérimenter,
+  « Save as » crée une copie libre, et ce qui mérite d'être gardé est reporté à
+  la main dans le JSON.
+- Le JSON de Grafana est verbeux : on l'édite rarement à la main, on le
+  retouche dans l'interface sur une copie puis on le reporte.
+- [ADR-014](#adr-014--grafana-dabord-interface-maison-différée) disait déjà
+  « provisionnée par fichier — rien à cliquer » pour la source de données ; cette
+  décision l'étend au tableau de bord.
+
+**Ce qui la changerait.** Si le report manuel du JSON devenait une corvée
+fréquente : un outil qui génère le JSON depuis une description plus courte
+(Grafonnet, par exemple) serait alors à considérer, sans que le principe du
+fichier change.
