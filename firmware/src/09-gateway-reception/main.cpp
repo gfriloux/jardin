@@ -41,6 +41,27 @@ SX1262 radio =
 static uint32_t recues = 0;
 static uint32_t rejetees = 0;
 
+// Vrai si la charge utile ne contient que de l'ASCII imprimable (0x20 à 0x7E).
+//
+// Le collecteur découpe la liaison série sur '\n'. Une charge utile qui en
+// contiendrait un ferait écrire DEUX lignes à la passerelle, et la seconde,
+// entièrement choisie par l'émetteur, serait archivée comme une trame à part
+// entière (issue #3). N'importe quel émetteur 868 MHz à portée peut envoyer
+// ces octets : le CRC LoRa protège le transport, pas le contenu.
+//
+// Les trames des nœuds sont composées par snprintf à partir de littéraux
+// ASCII et de nombres : elles passent toutes. Aucune raison donc de trier
+// octet de contrôle par octet de contrôle, tout ce qui sort de la plage est
+// refusé.
+static bool charge_imprimable(const uint8_t *octets, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    if (octets[i] < 0x20 || octets[i] > 0x7E) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void setup() {
   Serial.begin(115200);
   delay(2000);
@@ -67,8 +88,11 @@ void setup() {
 }
 
 void loop() {
-  String charge;
-  int etat = radio.receive(charge);
+  // Un tampon d'octets et non une String : RadioLib construit la String avec
+  // strlen(), et un octet nul dans la charge utile cacherait tout ce qui le
+  // suit à la vérification plus bas. Le +1 est pour le zéro final.
+  uint8_t octets[RADIOLIB_SX126X_MAX_PACKET_LENGTH + 1];
+  int etat = radio.receive(octets, 0);
 
   if (etat == RADIOLIB_ERR_RX_TIMEOUT) {
     return;  // rien n'est passé, on se remet en écoute
@@ -100,6 +124,20 @@ void loop() {
   // Une vérification minimale quand même : à la limite de portée, une trame
   // au CRC juste par accident produirait une ligne qui n'est pas du JSON et
   // salirait l'archive.
+  //
+  // La longueur est celle que la radio annonce, pas celle d'un strlen().
+  size_t longueur = radio.getPacketLength(false);
+  if (!charge_imprimable(octets, longueur)) {
+    // La charge utile n'est PAS recopiée dans ce message : c'est précisément
+    // elle qui casserait la ligne.
+    rejetees++;
+    Serial.printf("# charge utile non imprimable, ignoree (%u octets)\n",
+                  (unsigned)longueur);
+    return;
+  }
+  octets[longueur] = '\0';
+  String charge((const char *)octets);
+
   charge.trim();
   if (!charge.startsWith("{") || !charge.endsWith("}")) {
     rejetees++;
